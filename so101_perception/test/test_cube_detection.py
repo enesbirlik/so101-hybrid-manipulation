@@ -193,7 +193,7 @@ def test_wood_tags_one_id_on_every_face():
         K, D = camera()
         rng = np.random.default_rng(11)
         for k, xy, yaw in [(10, (0.24, 0.03), 0.4), (17, (0.20, -0.06), -0.2)]:
-            cube = sim.ideal_cube(k, [xy[0], xy[1], 0.031 / 2], yaw, edge=0.031, marker=0.020,
+            cube = sim.ideal_cube(k, [xy[0], xy[1], 0.030 / 2], yaw, edge=0.030, marker=0.020,
                                   ids=[50 + k - 10] * 6)
             R_wc, t_wc = sim.look_at(cube.centre + np.array([-0.12, -0.07, 0.14]), cube.centre)   # oblique: 2-3 faces
             det = cd.MarkerDetector().detect(sim.render([cube], R_wc, t_wc, K, D, rng=rng))

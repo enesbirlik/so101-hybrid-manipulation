@@ -2,8 +2,9 @@
 # `cubes:=tags` in wrist_camera.launch.py / demo.launch.py.
 # ONE id per cube, the same sticker on all six faces: sticker id 50 + k -> cube_(10 + k), k = 0..14.
 # Cube indices start at 10 so the pick node grips them with its wood profile (ids >= 10).
-# Edge: nominal for the 15 cubes (the marker-less detector saw 29.7-33 mm); nobody measures them:
-# the jaws read each cube's width at the contact. Marker: the printed black square, 20 mm.
+# Caliper check 2026-12-09: edge ~30 mm on average (the cubes differ a little; the jaws read each
+# cube's width at the contact), black marker square 20 mm. Same sticker on all six faces, the
+# rotation on a face may differ (the detector does not use it to tell faces apart).
 layout: {dictionary: DICT_4X4_100, faces_per_cube: 1, n_cubes: 15, first_id: 50, first_cube: 10}
-default: {edge: 0.031, marker: 0.020}
+default: {edge: 0.030, marker: 0.020}
 cubes: {}
