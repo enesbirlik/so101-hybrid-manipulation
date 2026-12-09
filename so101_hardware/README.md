@@ -36,7 +36,9 @@ Set as `<param>` in the `<hardware>` block of [`so101.ros2_control.xacro`](../so
 | `acceleration` | `0` | 100 step/s² units, 0 = no servo-side limit (the trajectory controller shapes the motion) |
 | `goal_speed` | `0` | step/s, 0 = no servo-side limit |
 | `max_bus_failures` | `5` | Consecutive failed reads before an error |
-| `p_coefficient`, `d_coefficient`, `i_coefficient` | `16`, `32`, `0` | Position loop gains, LeRobot's values for the SO-100/101. The factory P of 32 made the arm shake under MoveIt. They are written on activation with the EEPROM lock on, so they only change RAM: the factory values return after a power cycle |
+| `p_coefficient`, `d_coefficient`, `i_coefficient` | `16`, `32`, `0` | Position loop gains, LeRobot's values for the SO-100/101. The factory P of 32 made the arm shake under MoveIt. They are written on activation with the EEPROM lock on, so they only change RAM: the factory values return after a power cycle. Also the fallback of the runtime gains (below) |
+| `p_min`, `p_max`, `i_max` | `16`, `32`, `0` | Bounds of the runtime P / I commands (joint or hardware level). `i_max` 0 = runtime I off. The joint's `p_coefficient` / `i_coefficient` must lie inside them, or the start-up stops |
+| `gain_timeout_s` | `0.5` | Runtime gains are dropped when `gains/heartbeat` has not changed for this long |
 
 ## State interfaces
 
@@ -84,6 +86,22 @@ Why a joint command interface rather than a GPIO: the limit belongs to one servo
 
 The value to use comes from the characterisation run (`so101_bringup/scripts/so101_gripper_squeeze.py`, `--torque-limits 1000,500,300`), not measured yet. A lower gripper `torque_limit` parameter (e.g. `joint_torque_limits = dict(gripper=500)`) would also bound the empty close against the jaw stop.
 
+## Gains at runtime (gain scheduler)
+
+A joint that declares `p_coefficient` and `i_coefficient` command interfaces (the xacro does it for `shoulder_lift`, `elbow_flex` and `wrist_flex`: `gain_interface="true"` in `so101_joint`) lets a scheduler change its servo's P and I while the stack runs. The servo's own position loop is not replaced: only its gain registers move. Used by `so101_manipulation`'s `fuzzy_gain_scheduler` (devlog day 10).
+
+- **Commands** `<joint>/p_coefficient`, `<joint>/i_coefficient`: rounded and clamped to `p_min..p_max` and `0..i_max`. **A negative value (−1) means the joint's parameter gain.** NaN does too and is the start value, but do not send it: `forward_command_controller` drops a whole message that holds a NaN.
+- **Watchdog:** the commands are used only while the GPIO command `gains/heartbeat` keeps changing (the scheduler counts up every cycle). Unchanged for `gain_timeout_s`, NaN, or no such GPIO: the parameter gains. The value must change at least once after an activation, so a stale command never counts. State `gains/heartbeat`: 1 while the runtime gains are in use.
+- **Bus timing:** in `write()`, before the goal positions, only in a cycle where a joint's target changed: one SYNC WRITE of registers 21..23 (P, D, I; D stays at its parameter) for the joints that changed.
+- **EEPROM lock:** registers 21..23 sit in the EEPROM area. On configure the lock (register 55) of every gain joint is read; where it is off, runtime gains are disabled on that joint (frequent writes would go to flash and wear it).
+- **States** `<joint>/p_coefficient`, `<joint>/i_coefficient`: the values last written. Activation resets them to the parameters and the commands to NaN; a torque on through `torque/enable` sends the applied gains again.
+- Controllers in `so101_bringup`: `gain_p_controller`, `gain_i_controller` (shoulder_lift, elbow_flex, wrist_flex, in that order) and `gain_heartbeat_controller`.
+
+```bash
+ros2 topic pub -r 20 /gain_heartbeat_controller/commands std_msgs/msg/Float64MultiArray "{data: [$RANDOM]}"   # (a real scheduler counts up)
+ros2 topic pub --once /gain_p_controller/commands std_msgs/msg/Float64MultiArray "{data: [28.0, -1.0, -1.0]}"
+```
+
 ## Torque switch
 
 The GPIO `torque/enable` (command and state: 1 on, 0 off) switches all servos' torque, for example to move the arm by hand. `so101_bringup`'s `torque_controller` writes it: `[1.0]` or `[0.0]` on `/torque_controller/commands`.
@@ -97,7 +115,7 @@ The GPIO `torque/enable` (command and state: 1 on, 0 off) switches all servos' t
 colcon test --packages-select so101_hardware && colcon test-result --verbose
 ```
 
-`test_servo_gains` (gain parameters) and `test_torque_limit` (torque limit parameter resolution and bounds, runtime command clamping, register 48 encoding, URDF parsing of the interfaces). No hardware needed.
+`test_servo_gains` (gain parameters), `test_runtime_gains` (bounds, command clamping and the −1 / NaN default, heartbeat watchdog, register encoding, URDF parsing) and `test_torque_limit` (torque limit parameter resolution and bounds, runtime command clamping, register 48 encoding, URDF parsing of the interfaces). No hardware needed.
 
 ## Planned
 
