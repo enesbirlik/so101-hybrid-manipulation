@@ -97,10 +97,7 @@ A joint that declares `p_coefficient` and `i_coefficient` command interfaces (th
 - **States** `<joint>/p_coefficient`, `<joint>/i_coefficient`: the values last written. Activation resets them to the parameters and the commands to NaN; a torque on through `torque/enable` sends the applied gains again.
 - Controllers in `so101_bringup`: `gain_p_controller`, `gain_i_controller` (shoulder_lift, elbow_flex, wrist_flex, in that order) and `gain_heartbeat_controller`.
 
-```bash
-ros2 topic pub -r 20 /gain_heartbeat_controller/commands std_msgs/msg/Float64MultiArray "{data: [$RANDOM]}"   # (a real scheduler counts up)
-ros2 topic pub --once /gain_p_controller/commands std_msgs/msg/Float64MultiArray "{data: [28.0, -1.0, -1.0]}"
-```
+A one-off `ros2 topic pub` is not enough: without a changing heartbeat the commands are ignored. Use the scheduler (`mode:=active`) or a script that counts up on `/gain_heartbeat_controller/commands` while it sends `/gain_p_controller/commands`, e.g. `[28.0, -1.0, -1.0]`.
 
 ## Torque switch
 
