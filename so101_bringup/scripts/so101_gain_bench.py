@@ -74,24 +74,35 @@ def stall_lengths(t, x):
     return out
 
 
-def analyse_sweep(t, ref, fb, speed):
-    """Day-7 metrics on the constant-speed parts of one joint's sweep (rad in, deg out)."""
+def analyse_sweep(t, ref, fb, speed, shaping=None):
+    """Day-7 metrics on the constant-speed parts of one joint's sweep (rad in, deg out).
+    shaping (dither / feedforward sweeps): the reference is smoothed over 0.25 s to find the
+    constant-speed parts and the lag is taken against the nominal path (minus the offset)."""
     t = np.asarray(t) - t[0]
     ref, fb = np.asarray(ref), np.asarray(fb)
+    sh = shaping or {}
+    if sh.get("dither_deg", 0) > 0:
+        k = max(1, int(round(0.25 / np.median(np.diff(t)))))
+        ref = np.convolve(np.pad(ref, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
     vref = np.gradient(ref, t)
     idx = np.flatnonzero(np.abs(np.abs(vref) - speed) < 0.15 * speed)
     if len(idx) == 0:
         return None
-    err, rip, stalls, freqs, dur = [], [], [], [], 0.0
+    err, rip, rip_lp, stalls, freqs, dur = [], [], [], [], [], 0.0
     for g in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
         g = g[(t[g] > t[g[0]] + 0.3) & (t[g] < t[g[-1]] - 0.3)]
         if len(g) < 50:
             continue
         tt, ff, rr = t[g], fb[g], ref[g]
-        err.append(np.degrees(rr - ff) * np.sign(np.mean(vref[g])))   # > 0 = behind the command
+        sgn = np.sign(np.mean(vref[g]))
+        rr = rr - sgn * math.radians(sh.get("ff_deg", 0.0))            # the nominal path, not the shaped one
+        err.append(np.degrees(rr - ff) * sgn)   # > 0 = behind the command
         a, b = np.polyfit(tt, ff, 1)
         res = np.degrees(ff - (a * tt + b))
         rip.append(res)
+        k = max(1, int(round(0.1 / np.median(np.diff(tt)))))
+        lp = np.convolve(res, np.ones(k) / k, mode="valid")
+        rip_lp.append(lp)
         stalls += stall_lengths(tt, ff)
         dt = np.median(np.diff(tt))
         sp = np.abs(np.fft.rfft(res - res.mean()))
@@ -104,6 +115,7 @@ def analyse_sweep(t, ref, fb, speed):
     e, r = np.concatenate(err), np.concatenate(rip)
     return dict(lag_mean=float(e.mean()), lag_pp=float(np.ptp(e)),
                 ripple_pp=float(np.mean([np.ptp(x) for x in rip])), ripple_rms=float(np.sqrt(np.mean(r ** 2))),
+                ripple_lp_pp=float(np.mean([np.ptp(x) for x in rip_lp])),
                 ripple_hz=float(np.median(freqs)), stalls=len(stalls),
                 stall_max_ms=float(1000 * max(stalls)) if stalls else 0.0, const_s=float(dur))
 
@@ -178,7 +190,7 @@ def camera_jitter(frames, mode, window_s=1.0, min_share=0.6):
 
 # ---------------------------------------------------------------- tables
 COLS = [("test", "test", "{}"), ("joint", "joint", "{}"), ("speed", "rad/s", "{:.2f}"),
-        ("lag_mean", "lag °", "{:.2f}"), ("ripple_pp", "ripple p-p °", "{:.2f}"), ("stalls", "stalls>80ms", "{}"),
+        ("lag_mean", "lag °", "{:.2f}"), ("ripple_pp", "ripple p-p °", "{:.2f}"), ("ripple_lp_pp", "ripple 10Hz-lp °", "{:.2f}"), ("stalls", "stalls>80ms", "{}"),
         ("stall_max_ms", "max ms", "{:.0f}"), ("err_mean", "static err °", "{:+.2f}"),
         ("fb_pp", "enc p-p °", "{:.2f}"), ("ticks_per_s", "ticks/s", "{:.1f}"), ("current_ma", "mA", "{:.0f}"),
         ("jitter_px_rms", "cam jitter px rms", "{:.2f}"), ("jitter_px_pp", "cam p-p px", "{:.2f}"),
@@ -370,21 +382,31 @@ def make_node():
             if code != 0:
                 raise RuntimeError(f"move failed, error code {code}")
 
-        def sweep_goal(self, names, start, j, waypoints, speed):
-            """Day-7 profile: straight segments at `speed`, 0.5 s hold at each turn."""
+        def sweep_goal(self, names, start, j, waypoints, speed, dither_deg=0.0, dither_hz=0.0, ff_deg=0.0):
+            """Day-7 profile: straight segments at `speed`, 0.5 s hold at each turn.
+            dither_deg / dither_hz: a sine added to the swept joint while it moves (stick-slip remedy:
+            keep the joint out of static friction); ff_deg: an offset in the direction of motion
+            (friction pre-compensation). Points every 10 ms when dithering, else 100 ms."""
             goal = self.FJT.Goal()
             goal.trajectory.joint_names = names
             t, prev = 0.0, start[j]
+            A, w_d, ff = math.radians(dither_deg), 2 * math.pi * dither_hz, math.radians(ff_deg)
+            step = 0.01 if A > 0 and dither_hz > 0 else 0.1
             for w in waypoints:
                 seg = abs(w - prev) / speed
-                n = max(2, int(seg / 0.1))
+                n = max(2, int(seg / step))
+                sgn = math.copysign(1.0, w - prev)
                 for k in range(1, n + 1):
+                    tk = t + seg * k / n
                     pos = list(start)
-                    pos[j] = prev + (w - prev) * k / n
+                    moving = k < n
+                    # dither and offset fade in / out over 0.2 s at the segment ends
+                    ramp = min(1.0, (seg * k / n) / 0.2, (seg - seg * k / n) / 0.2) if moving else 0.0
+                    pos[j] = prev + (w - prev) * k / n + ramp * (sgn * ff + A * math.sin(w_d * tk))
                     v = [0.0] * len(names)
-                    v[j] = 0.0 if k == n else math.copysign(speed, w - prev)
+                    v[j] = 0.0 if not moving else sgn * speed + ramp * A * w_d * math.cos(w_d * tk)
                     goal.trajectory.points.append(self.Point(positions=pos, velocities=v,
-                                                             time_from_start=self.dur(t + seg * k / n)))
+                                                             time_from_start=self.dur(tk)))
                 t += seg + 0.5
                 goal.trajectory.points.append(self.Point(positions=list(goal.trajectory.points[-1].positions),
                                                          velocities=[0.0] * len(names), time_from_start=self.dur(t)))
@@ -451,7 +473,7 @@ def run_hold(node, name, pose, out, tag, settle=2.0, duration=10.0):
     return rows
 
 
-def run_sweep(node, name, joint, pose, amp_deg, out, tag, speeds=SPEEDS):
+def run_sweep(node, name, joint, pose, amp_deg, out, tag, speeds=SPEEDS, shaping=None):
     node.move_to(POSES[pose])
     time.sleep(1.0)
     names, start = node.current()
@@ -464,17 +486,17 @@ def run_sweep(node, name, joint, pose, amp_deg, out, tag, speeds=SPEEDS):
         node.check_path(names, start, q)
     rows = []
     for sp in speeds:
-        goal, T = node.sweep_goal(names, start, j, [c - amp, c + amp, c], sp)
+        goal, T = node.sweep_goal(names, start, j, [c - amp, c + amp, c], sp, **(shaping or {}))
         node.start_rec()
         code = node.send(node.arm, goal, T + 10)
         time.sleep(0.5)
         rec = node.stop_rec()
         save_raw(os.path.join(out, f"{name}_{sp}.jsonl"), rec, names,
-                 dict(test=name, joint=joint, pose=pose, speed=sp, amp_deg=amp_deg, error_code=code))
+                 dict(test=name, joint=joint, pose=pose, speed=sp, amp_deg=amp_deg, error_code=code, shaping=shaping))
         t = [s[0] for s in rec["state"]]
-        r = analyse_sweep(t, [s[1][j] for s in rec["state"]], [s[3][j] for s in rec["state"]], sp) or {}
+        r = analyse_sweep(t, [s[1][j] for s in rec["state"]], [s[3][j] for s in rec["state"]], sp, shaping) or {}
         cam = camera_jitter(rec["cam"], "move") or {}
-        r.update(tag=tag, test=name, joint=joint, pose=pose, speed=sp, error_code=code,
+        r.update(tag=tag, test=name, joint=joint, pose=pose, speed=sp, error_code=code, shaping=shaping,
                  current_ma=1000 * dyn_mean(rec["dyn"], joint, "current"), gains=gains_seen(rec["dyn"], joint), **cam)
         rows.append(r)
         print("  " + markdown([r]).splitlines()[-1], flush=True)
@@ -501,6 +523,9 @@ def main():
             p.add_argument("--pose", default="mid", choices=list(POSES))
             p.add_argument("--amp-deg", type=float, default=8.0)
             p.add_argument("--speeds", default="0.05,0.1,0.3")
+            p.add_argument("--dither-deg", type=float, default=0.0, help="sine added to the swept joint while it moves")
+            p.add_argument("--dither-hz", type=float, default=0.0)
+            p.add_argument("--ff-deg", type=float, default=0.0, help="offset in the direction of motion (friction pre-compensation)")
     p = sub.add_parser("table")
     p.add_argument("dirs", nargs="+")
     a = ap.parse_args()
@@ -542,7 +567,9 @@ def main():
             elif name in SWEEPS:
                 joint, pose, amp = SWEEPS[name]
                 speeds = [float(x) for x in a.speeds.split(",")] if a.cmd == "sweep" else SPEEDS
-                r = run_sweep(node, name, joint, pose, amp, out, a.tag, speeds)
+                shaping = (dict(dither_deg=a.dither_deg, dither_hz=a.dither_hz, ff_deg=a.ff_deg)
+                           if a.cmd == "sweep" else None)
+                r = run_sweep(node, name, joint, pose, amp, out, a.tag, speeds, shaping)
             else:
                 raise SystemExit(f"unknown test {name}")
             rows += r
