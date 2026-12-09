@@ -3,7 +3,8 @@
 // The single owner of the serial bus while it runs. One SYNC READ (position, speed, load,
 // voltage, temperature and current of all servos) and one SYNC WRITE (goal positions) per
 // control period, plus a SYNC WRITE of the torque limits in the cycles where a runtime
-// torque_limit command changes them. Ticks <-> radians use
+// torque_limit command changes them, and one of P/D/I in the cycles where a runtime gain
+// changes (runtime_gains.hpp). Ticks <-> radians use
 // so101_bringup/config/so101_calibration.yaml:
 //   joint_rad = direction * (ticks - zero) * 2*pi / 4096
 #pragma once
@@ -14,6 +15,7 @@
 
 #include "hardware_interface/system_interface.hpp"
 #include "so101_hardware/feetech_bus.hpp"
+#include "so101_hardware/runtime_gains.hpp"
 #include "so101_hardware/servo_gains.hpp"
 #include "so101_hardware/torque_limit.hpp"
 
@@ -59,6 +61,7 @@ private:
   bool read_bus(std::vector<ServoReading> & servos);
   void set_torque(bool on);
   void write_torque_limits();
+  void write_gains(double now_s);
 
   std::vector<JointCalibration> joints_;
   std::vector<uint8_t> ids_;
@@ -72,7 +75,17 @@ private:
   std::vector<bool> torque_state_;    // ... and a torque_limit state interface
   int acceleration_ = 0;      // 100 step/s^2, 0 = servo default (no limit)
   int goal_speed_ = 0;        // step/s, 0 = no limit
-  std::vector<ServoGains> gains_;   // per joint, written to RAM on activation
+  std::vector<ServoGains> gains_;   // per joint, written to RAM on activation; the runtime default
+  // Runtime P/I (gain scheduler): joints with p_coefficient / i_coefficient command interfaces.
+  std::vector<bool> gain_command_;      // the joint declares both command interfaces
+  std::vector<bool> gain_state_;        // ... and both state interfaces
+  std::vector<bool> gain_allowed_;      // command interfaces and the servo's EEPROM lock is on
+  std::vector<GainBounds> gain_bounds_;
+  std::vector<ServoGains> gains_applied_;   // last P/D/I written to the servo
+  bool gains_resend_ = false;           // after a torque on: send the applied gains again
+  bool heartbeat_gpio_ = false;         // the URDF declares the gains/heartbeat GPIO
+  Heartbeat heartbeat_;
+  bool heartbeat_was_fresh_ = false;    // for the log on a change
   int max_failures_ = 5;      // consecutive bus failures before read() reports an error
   int failures_ = 0;
   bool telemetry_ = false;    // the URDF declares load/current/temperature/voltage state interfaces

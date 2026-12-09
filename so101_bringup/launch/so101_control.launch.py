@@ -42,4 +42,7 @@ def generate_launch_description():
         spawner("gripper_controller"),
         spawner("torque_controller"),
         spawner("gripper_torque_controller"),
+        spawner("gain_p_controller"),
+        spawner("gain_i_controller"),
+        spawner("gain_heartbeat_controller"),
     ])

@@ -225,6 +225,7 @@ def make_node():
     from control_msgs.action import FollowJointTrajectory
     from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
     from sensor_msgs.msg import CompressedImage
+    from std_msgs.msg import String
     from trajectory_msgs.msg import JointTrajectoryPoint
 
     def dur(t):
@@ -240,6 +241,8 @@ def make_node():
             self.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state",
                                      self.on_state, 200, callback_group=g_state)
             self.create_subscription(DynamicJointState, "/dynamic_joint_states", self.on_dyn, 50, callback_group=g_state)
+            # the fuzzy scheduler's per-cycle state (inputs, rule strengths, P / I), when it runs
+            self.create_subscription(String, "/fuzzy_gains/state", self.on_sched, 50, callback_group=g_state)
             if camera:
                 d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_100)
                 if hasattr(cv2.aruco, "ArucoDetector"):
@@ -275,6 +278,11 @@ def make_node():
                     row[n] = dict(zip(iv.interface_names, iv.values))
                 self.rec["dyn"].append((self.stamp(m.header), row))
 
+        def on_sched(self, m):
+            with self.lock:
+                if self.rec is not None:
+                    self.rec["sched"].append(m.data)
+
         def on_image(self, m):
             with self.lock:
                 if self.rec is None:
@@ -308,7 +316,7 @@ def make_node():
 
         def start_rec(self):
             with self.lock:
-                self.rec = dict(state=[], dyn=[], cam=[])
+                self.rec = dict(state=[], dyn=[], cam=[], sched=[])
 
         def stop_rec(self):
             with self.lock:
@@ -419,6 +427,8 @@ def save_raw(path, rec, names, meta):
             f.write(json.dumps(dict(k="d", t=t, v=row)) + "\n")
         for t, d in rec["cam"]:
             f.write(json.dumps(dict(k="c", t=t, m=d)) + "\n")
+        for d in rec.get("sched", []):
+            f.write('{"k": "f", "v": ' + d + "}\n")
 
 
 def run_hold(node, name, pose, out, tag, settle=2.0, duration=10.0):

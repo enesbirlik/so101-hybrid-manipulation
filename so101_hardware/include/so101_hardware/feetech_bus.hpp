@@ -27,6 +27,7 @@ constexpr uint8_t ACCELERATION = 41;      // u8, unit 100 step/s^2, 0 = no limit
 constexpr uint8_t GOAL_POSITION = 42;     // u16
 constexpr uint8_t GOAL_SPEED = 46;        // u16, unit step/s, 0 = no limit
 constexpr uint8_t TORQUE_LIMIT = 48;      // u16, unit 0.1 %
+constexpr uint8_t EEPROM_LOCK = 55;       // u8, 1 = writes below 40 change RAM only (default), 0 = they go to flash
 constexpr uint8_t PRESENT_POSITION = 56;  // u16, sign bit 15, followed by PRESENT_SPEED (u16, sign bit 15)
 constexpr uint8_t PRESENT_LOAD = 60;      // u16, sign bit 10, unit 0.1 %
 constexpr uint8_t PRESENT_VOLTAGE = 62;   // u8, unit 0.1 V
