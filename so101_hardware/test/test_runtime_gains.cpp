@@ -92,12 +92,15 @@ TEST(RuntimeGains, CommandRoundedAndClamped)
   EXPECT_EQ(gain_from_command(24.4, 24, 16, 32), 24);
   EXPECT_EQ(gain_from_command(24.6, 24, 16, 32), 25);
   EXPECT_EQ(gain_from_command(100.0, 24, 16, 32), 32);
-  EXPECT_EQ(gain_from_command(-5.0, 24, 16, 32), 16);
   EXPECT_EQ(gain_from_command(3.0, 0, 0, 0), 0);    // i_max 0: never any I
 }
 
-TEST(RuntimeGains, NaNMeansTheParameter)
+TEST(RuntimeGains, NaNOrNegativeMeansTheParameter)
 {
+  // negative: what a controller sends (forward_command_controller drops messages with a NaN)
+  EXPECT_EQ(gain_from_command(-1.0, 24, 16, 32), 24);
+  EXPECT_EQ(gain_from_command(-1.0, 0, 0, 6), 0);
+  EXPECT_EQ(gain_from_command(-0.4, 24, 16, 32), 24);
   EXPECT_EQ(gain_from_command(NaN, 24, 16, 32), 24);
   EXPECT_EQ(gain_from_command(std::numeric_limits<double>::infinity(), 24, 16, 32), 24);
 }

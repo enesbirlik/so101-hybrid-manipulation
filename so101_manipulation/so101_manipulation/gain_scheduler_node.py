@@ -8,10 +8,12 @@ speed and the arm's reach (rules: config/fuzzy_gains.yaml, engine: fuzzy_gains.p
   shadow  rules evaluated and published on /fuzzy_gains/state, NOTHING sent to the servos
   active  /gain_p_controller/commands, /gain_i_controller/commands (shoulder_lift, elbow_flex,
           wrist_flex; NaN = the joint's parameter gain) and /gain_heartbeat_controller/commands (a
-          counter; the hardware drops back to the parameter gains when it stops for 0.5 s)
+          counter; the hardware drops back to the parameter gains when it stops for 0.5 s).
+          -1 = the joint's parameter gain (not NaN: forward_command_controller drops a message
+          that holds a NaN)
 
-Inputs older than `stale_s` -> NaN gains (parameter values). Leaving active mode or shutting down
-sends NaN gains and a NaN heartbeat once. /fuzzy_gains/state (std_msgs/String, JSON) per cycle:
+Inputs older than `stale_s` -> -1 gains (parameter values). Leaving active mode or shutting down
+sends -1 gains once; the heartbeat stops, so the hardware also falls back after 0.5 s. /fuzzy_gains/state (std_msgs/String, JSON) per cycle:
 inputs, memberships, rule strengths, raw rule output, smoothed command, gains the hardware reports.
 """
 import json
@@ -31,6 +33,7 @@ from so101_manipulation.fuzzy_gains import JointScheduler, RuleBase
 
 GAIN_JOINTS = ["shoulder_lift", "elbow_flex", "wrist_flex"]   # order of the gain controllers
 NAN = float("nan")
+DEFAULT = -1.0   # = the joint's parameter gain (forward_command_controller drops messages holding a NaN)
 
 
 class ReachModel:
@@ -125,11 +128,10 @@ class GainSchedulerNode(Node):
                     self.applied[n] = [d.get("p_coefficient"), d.get("i_coefficient")]
 
     def release(self):
-        """NaN gains (= the parameter gains) and a NaN heartbeat (the hardware stops using commands at once)."""
-        nan = Float64MultiArray(data=[NAN] * len(GAIN_JOINTS))
-        self.pub_p.publish(nan)
-        self.pub_i.publish(nan)
-        self.pub_hb.publish(Float64MultiArray(data=[NAN]))
+        """-1 gains (= the parameter gains); the heartbeat stops with them (watchdog: 0.5 s)."""
+        d = Float64MultiArray(data=[DEFAULT] * len(GAIN_JOINTS))
+        self.pub_p.publish(d)
+        self.pub_i.publish(d)
 
     def tick(self):
         now = time.monotonic()
@@ -142,8 +144,8 @@ class GainSchedulerNode(Node):
             return
         s = self.state
         stale = s is None or now - self.state_wall > self.stale_s
-        p_cmd = [NAN] * len(GAIN_JOINTS)
-        i_cmd = [NAN] * len(GAIN_JOINTS)
+        p_cmd = [DEFAULT] * len(GAIN_JOINTS)
+        i_cmd = [DEFAULT] * len(GAIN_JOINTS)
         if stale:
             msg["stale"] = True
             for sch in self.sched.values():
@@ -160,8 +162,8 @@ class GainSchedulerNode(Node):
                 r = sch.step(err, math.degrees(vel[k]), reach, dt)
                 gi = GAIN_JOINTS.index(j)
                 p, i = r["out"].get("P"), r["out"].get("I")
-                p_cmd[gi] = NAN if p is None else float(round(p))
-                i_cmd[gi] = NAN if i is None else float(round(i))
+                p_cmd[gi] = DEFAULT if p is None else float(round(p))
+                i_cmd[gi] = DEFAULT if i is None else float(round(i))
                 msg["joints"][j] = dict(err_deg=err, inputs=r["inputs"], mu=r["mu"], weights=r["weights"],
                                         raw=r["raw"], P=p_cmd[gi], I=i_cmd[gi], applied=self.applied.get(j))
         if self.mode == "active":

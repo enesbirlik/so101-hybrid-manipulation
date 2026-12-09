@@ -43,7 +43,7 @@
           </xacro:if>
           <xacro:if value="${gain_interface}">
             <!-- runtime servo P / I for a gain scheduler: clamped to p_min..p_max (16..32) / 0..i_max (0);
-                 NaN (the start value) = this joint's p/i_coefficient; used only while gains/heartbeat beats -->
+                 negative or NaN (the start value) = this joint's p/i_coefficient; used only while gains/heartbeat beats -->
             <command_interface name="p_coefficient"/>
             <command_interface name="i_coefficient"/>
           </xacro:if>

@@ -2,7 +2,8 @@
 //
 // A joint that declares `p_coefficient` / `i_coefficient` command interfaces lets a controller change
 // its servo's P and I while the stack runs. The servo's own PID is untouched: only its gains move.
-//   - Command NaN / inf (the start value) = the parameter value (the xacro's joint_gains).
+//   - Command negative, NaN or inf = the parameter value (the xacro's joint_gains). A controller sends
+//     a negative value (-1): forward_command_controller drops a whole message that holds a NaN.
 //   - Otherwise rounded and clamped to [p_min, p_max] / [0, i_max] (joint, else hardware <param>,
 //     else 16..32 and 0). i_max defaults to 0: runtime I stays off until it is raised on purpose.
 //   - Watchdog: the commands only count while the GPIO `gains/heartbeat` command keeps changing
@@ -54,10 +55,11 @@ inline GainBounds resolve_gain_bounds(
   return b;
 }
 
-// Register value for a runtime gain command: the default for NaN / inf, else rounded and clamped.
+// Register value for a runtime gain command: the default for a negative value, NaN or inf, else
+// rounded and clamped.
 inline int gain_from_command(double command, int fallback, int lo, int hi)
 {
-  if (!std::isfinite(command)) {
+  if (!std::isfinite(command) || command < 0.0) {
     return fallback;
   }
   return static_cast<int>(std::lround(std::clamp(command, static_cast<double>(lo), static_cast<double>(hi))));
