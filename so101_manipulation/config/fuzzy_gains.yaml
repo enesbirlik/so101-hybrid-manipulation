@@ -29,6 +29,22 @@ inputs:
     extended: [12.0, 15.0, .inf, .inf]  # stretched: the shoulder's gravity moment is largest
 
 joints:
+  # The pan carries no gravity load: reach does not matter. Day 7 (stretched arm): P 16 -> 32 cut the
+  # 0.05 rad/s stalls 55 -> 9 but grew the ripple 0.56 -> 0.85 deg; at 0.3 rad/s the lag 1.76 -> 1.09 deg.
+  # Still: 16, as today (day-10 baseline: 0 ticks/s in every hold at P 16).
+  # Tried on the real arm 2026-12-09 (vs 4 fixed runs): lag -31 % (0.58 -> 0.40 deg at 0.05 rad/s), stalls
+  # 60 -> 31, but ripple up to 2x and wrist-camera jitter +50 % (1.1 -> 1.7 px at 0.05, 1.4 -> 2.2 at 0.1):
+  # the camera sees more shake. NOT in the default `joints` (shoulder_lift only).
+  shoulder_pan:
+    bounds: {P: [16, 32], I: [0, 0]}
+    deadband: {P: 2.0, I: 1.0}
+    rate: {P: 8.0, I: 2.0}
+    rules:
+      - {if: {speed: stop}, then: {P: 16, I: 0}}
+      - {if: {speed: slow, error: small}, then: {P: 24, I: 0}}
+      - {if: {speed: slow, error: [medium, large]}, then: {P: 32, I: 0}}   # day 7: P 32 breaks the stalls
+      - {if: {speed: fast}, then: {P: 32, I: 0}}                          # day 7: lag 1.76 -> 1.09 deg
+
   shoulder_lift:
     bounds: {P: [16, 32], I: [0, 0]}    # I upper bound: agreed with the user before phase B
     deadband: {P: 2.0, I: 1.0}

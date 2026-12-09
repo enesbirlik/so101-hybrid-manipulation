@@ -44,7 +44,7 @@ def test_memberships_add_up_to_one(cfg):
             assert sum(memberships(x, sets).values()) == pytest.approx(1.0), (name, x)
 
 
-@pytest.mark.parametrize("joint", ["shoulder_lift", "elbow_flex", "wrist_flex"])
+@pytest.mark.parametrize("joint", ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"])
 def test_every_input_fires_a_rule_and_stays_in_bounds(cfg, joint):
     rb, _ = scheduler(cfg, joint)
     assert 3 <= len(rb.rules) <= 15

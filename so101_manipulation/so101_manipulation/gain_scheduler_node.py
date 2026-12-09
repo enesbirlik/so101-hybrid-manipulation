@@ -6,8 +6,8 @@ speed and the arm's reach (rules: config/fuzzy_gains.yaml, engine: fuzzy_gains.p
 
   off     nothing published but the state topic at 1 Hz
   shadow  rules evaluated and published on /fuzzy_gains/state, NOTHING sent to the servos
-  active  /gain_p_controller/commands, /gain_i_controller/commands (shoulder_lift, elbow_flex,
-          wrist_flex; NaN = the joint's parameter gain) and /gain_heartbeat_controller/commands (a
+  active  /gain_p_controller/commands, /gain_i_controller/commands (shoulder_pan, shoulder_lift, elbow_flex,
+          wrist_flex; -1 = the joint's parameter gain) and /gain_heartbeat_controller/commands (a
           counter; the hardware drops back to the parameter gains when it stops for 0.5 s).
           -1 = the joint's parameter gain (not NaN: forward_command_controller drops a message
           that holds a NaN)
@@ -31,7 +31,7 @@ from std_msgs.msg import Float64MultiArray, String
 
 from so101_manipulation.fuzzy_gains import JointScheduler, RuleBase
 
-GAIN_JOINTS = ["shoulder_lift", "elbow_flex", "wrist_flex"]   # order of the gain controllers
+GAIN_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"]   # order of the gain controllers
 NAN = float("nan")
 DEFAULT = -1.0   # = the joint's parameter gain (forward_command_controller drops messages holding a NaN)
 
@@ -175,17 +175,25 @@ class GainSchedulerNode(Node):
 
 
 def main():
-    rclpy.init()
+    # Own SIGINT / SIGTERM handling: rclpy's handler invalidates the context first, and the
+    # "back to the parameter gains" message could then not be sent (the watchdog would still
+    # catch it after 0.5 s).
+    import signal
+    from rclpy.signals import SignalHandlerOptions
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    stop = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.append(True))
     node = GainSchedulerNode()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
+        while rclpy.ok() and not stop:
+            rclpy.spin_once(node, timeout_sec=0.1)
     finally:
         try:
             if node.mode == "active":
                 node.release()
-                time.sleep(0.1)
+                time.sleep(0.2)
+                node.get_logger().info("released: parameter gains")
         except Exception:
             pass
         node.destroy_node()

@@ -69,8 +69,8 @@
           </xacro:if>
         </joint>
       </xacro:macro>
-      <xacro:so101_joint joint="shoulder_pan"/>
-      <!-- shoulder_lift, elbow_flex, wrist_flex: runtime P / I for the fuzzy gain scheduler (gain_p/i_controller) -->
+      <!-- shoulder_pan, shoulder_lift, elbow_flex, wrist_flex: runtime P / I for the fuzzy gain scheduler (gain_p/i_controller) -->
+      <xacro:so101_joint joint="shoulder_pan" gain_interface="true"/>
       <xacro:so101_joint joint="shoulder_lift" gain_interface="true"/>
       <xacro:so101_joint joint="elbow_flex" gain_interface="true"/>
       <xacro:so101_joint joint="wrist_flex" gain_interface="true"/>
