@@ -185,16 +185,16 @@ def test_circular_mean_90():
 
 def test_wood_tags_one_id_on_every_face():
     """Wooden cubes with stickers (config/cubes_wood_tags.yaml): the same id on all six faces,
-    DICT_4X4_100 ids 50+, cube index 10 + (id - 50). Two faces of one id seen at once must fuse."""
+    DICT_4X4_100 ids 50+, cube index = sticker id. Two faces of one id seen at once must fuse."""
     saved = (cd.DICTIONARY, cd.FACES_PER_CUBE, cd.N_CUBES, cd.FIRST_ID, cd.FIRST_CUBE)
     try:
         g = cd.load_cube_geometry(os.path.join(HERE, "..", "config", "cubes_wood_tags.yaml"))
-        assert cd.cube_of(50) == 10 and cd.cube_of(64) == 24 and cd.cube_of(65) is None and cd.cube_of(5) is None
+        assert cd.cube_of(50) == 50 and cd.cube_of(64) == 64 and cd.cube_of(65) is None and cd.cube_of(5) is None
         K, D = camera()
         rng = np.random.default_rng(11)
-        for k, xy, yaw in [(10, (0.24, 0.03), 0.4), (17, (0.20, -0.06), -0.2)]:
+        for k, xy, yaw in [(50, (0.24, 0.03), 0.4), (57, (0.20, -0.06), -0.2)]:
             cube = sim.ideal_cube(k, [xy[0], xy[1], 0.030 / 2], yaw, edge=0.030, marker=0.020,
-                                  ids=[50 + k - 10] * 6)
+                                  ids=[k] * 6)
             R_wc, t_wc = sim.look_at(cube.centre + np.array([-0.12, -0.07, 0.14]), cube.centre)   # oblique: 2-3 faces
             det = cd.MarkerDetector().detect(sim.render([cube], R_wc, t_wc, K, D, rng=rng))
             assert len(det) >= 2 and len({i for i, _ in det}) == 1, det    # >= 2 faces, one id

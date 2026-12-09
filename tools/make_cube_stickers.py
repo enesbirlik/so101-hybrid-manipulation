@@ -83,7 +83,7 @@ def main():
         for r, k in enumerate(range(start, min(a.cubes, start + rows_per_page))):
             mid = a.first_id + k
             y = margin_y + head + r * pitch
-            d.text((px(margin_x), px(y + sticker / 2 - 4)), f"Kup {k}", fill=0, font=f_big)
+            d.text((px(margin_x), px(y + sticker / 2 - 4)), f"Kup {mid}", fill=0, font=f_big)   # = the cube number in the dashboard
             d.text((px(margin_x), px(y + sticker / 2 + 1.5)), f"id {mid}", fill=0, font=f_small)
             img = marker(dic, mid, px(a.marker_mm))
             for j in range(6):

@@ -49,6 +49,15 @@ Color cube_color(int k)
 {
   static const Color palette[] = {{245, 140, 140, 255}, {115, 179, 242, 255}, {128, 217, 128, 255},
     {250, 191, 102, 255}, {179, 140, 242, 255}, {242, 128, 204, 255}};
+  // wooden cubes (ids >= 10, numbered like their sticker): a fixed colour per id from 15 hues,
+  // any 15 consecutive ids distinct; same table as WOOD_COLOURS_255 in cube_detector_node.py
+  static const Color wood[] = {{247, 94, 94, 255}, {94, 247, 217, 255}, {247, 94, 155, 255},
+    {94, 247, 155, 255}, {247, 94, 217, 255}, {94, 247, 94, 255}, {217, 94, 247, 255}, {155, 247, 94, 255},
+    {155, 94, 247, 255}, {217, 247, 94, 255}, {94, 94, 247, 255}, {247, 217, 94, 255}, {94, 155, 247, 255},
+    {247, 155, 94, 255}, {94, 217, 247, 255}};
+  if (k >= 10) {
+    return wood[k % 15];
+  }
   return k < 0 ? Color{190, 200, 204, 255} : palette[k % 6];
 }
 

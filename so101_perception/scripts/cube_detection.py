@@ -82,7 +82,7 @@ def geometry_of(geometry, k):
 
 
 FIRST_ID = 0       # marker id of cube FIRST_CUBE's first face
-FIRST_CUBE = 0     # index of the first cube (the wooden cubes start at 10: the pick node grips ids >= 10 as wood)
+FIRST_CUBE = 0     # index of the first cube (the wooden cubes: = their sticker id, 50+; the pick node grips ids >= 10 as wood)
 
 
 def configure(dictionary=None, faces_per_cube=None, n_cubes=None, first_id=None, first_cube=None):
