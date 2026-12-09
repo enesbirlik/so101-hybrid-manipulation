@@ -1,0 +1,70 @@
+# Fuzzy gain scheduler (so101_manipulation/fuzzy_gains.py, node fuzzy_gain_scheduler).
+# Zero-order Sugeno: each rule's output is a constant, the result a weighted mean of them, so it
+# never leaves the range of the constants below. The hardware clamps again (P 16..32, I 0..i_max).
+#
+# Sources of the numbers (docs/devlog):
+#   day 7   shoulder_pan sweep: higher P = less lag, more 4-5 Hz ripple; P 32 stalls 55 -> 9 at
+#           0.05 rad/s; at 0.3 rad/s lag 1.76 -> 1.09 deg; I 4 made the stalls longer
+#   day 8   shoulder P 32 hunted +-0.5 deg in the folded-back LOOK pose -> 24; at P 16 elbow and
+#           shoulder stayed 2-3 deg short under load
+#   day 9   shoulder I 10: error 1.02 -> 0.19 deg rms, but violent shake pulled back to the folded pose
+#   day 10 baseline (2026-12-09, P 24/32/32, I 0): no hunting in any hold (0 ticks/s); static error
+#           shoulder -0.3 / +0.1 / -0.4 deg (folded / LOOK / stretched), elbow -0.2 / -1.2 / -1.4;
+#           0.05 rad/s stalls: shoulder 17, elbow 30; reach (shoulder->wrist): folded 3 cm,
+#           LOOK 1 cm, mid 12 cm, stretched 17 cm; elbow->wrist ~14 cm in every pose (always loaded)
+
+# membership functions: trapezoid [a, b, c, d]
+inputs:
+  error:            # |reference - measured|, deg, low-pass 0.2 s
+    small: [-.inf, -.inf, 0.3, 0.6]     # within a few ticks (1 tick = 0.09 deg)
+    medium: [0.3, 0.6, 0.9, 1.3]        # P 32 hunting amplitude, typical slow-move lag
+    large: [0.9, 1.3, .inf, .inf]       # gravity sag at low P (2-3 deg on day 8)
+  speed:            # |reference velocity|, deg/s
+    stop: [-.inf, -.inf, 0.5, 1.5]
+    slow: [0.5, 1.5, 6.0, 11.0]         # the stick-slip band: 0.05-0.1 rad/s = 2.9-5.7 deg/s
+    fast: [6.0, 11.0, .inf, .inf]       # 0.3 rad/s = 17 deg/s: no stalls there
+  reach:            # shoulder_lift axis -> wrist_flex axis, horizontal, cm
+    folded: [-.inf, -.inf, 4.0, 8.0]    # folded and LOOK: the shoulder is nearly unloaded
+    mid: [4.0, 8.0, 12.0, 15.0]
+    extended: [12.0, 15.0, .inf, .inf]  # stretched: the shoulder's gravity moment is largest
+
+joints:
+  shoulder_lift:
+    bounds: {P: [16, 32], I: [0, 0]}    # I upper bound: agreed with the user before phase B
+    deadband: {P: 2.0, I: 1.0}
+    rate: {P: 8.0, I: 2.0}              # per second: 16 -> 32 takes 2 s
+    rules:
+      # holding still
+      - {if: {speed: stop, reach: folded}, then: {P: 20, I: 0}}                       # day 8: 32 hunted here
+      - {if: {speed: stop, reach: mid, error: [small, medium]}, then: {P: 24, I: 0}}  # today's value works
+      - {if: {speed: stop, reach: mid, error: large}, then: {P: 28, I: 0}}            # sag
+      - {if: {speed: stop, reach: extended, error: small}, then: {P: 26, I: 0}}
+      - {if: {speed: stop, reach: extended, error: [medium, large]}, then: {P: 32, I: 0}}  # day 8: sag under load
+      # slow moves (stick-slip band)
+      - {if: {speed: slow, reach: folded}, then: {P: 20, I: 0}}
+      - {if: {speed: slow, reach: [mid, extended], error: [small, medium]}, then: {P: 26, I: 0}}  # day 7: more P, more ripple
+      - {if: {speed: slow, reach: [mid, extended], error: large}, then: {P: 32, I: 0}}  # day 7: P 32 breaks the stalls
+      # fast moves
+      - {if: {speed: fast, reach: folded}, then: {P: 24, I: 0}}
+      - {if: {speed: fast, reach: [mid, extended]}, then: {P: 32, I: 0}}              # day 7: lag 1.76 -> 1.09 deg
+
+  # Elbow and wrist already run at P 32, the upper bound: with I = 0 the scheduler can only lower
+  # them, and the baseline gives no reason to (no hunting). Their lever is I (elbow sag -1.2..-1.4 deg),
+  # phase B. Kept here so they can be switched on with the `joints` parameter.
+  elbow_flex:
+    bounds: {P: [24, 32], I: [0, 0]}
+    deadband: {P: 2.0, I: 1.0}
+    rate: {P: 8.0, I: 2.0}
+    rules:
+      - {if: {speed: stop, reach: folded, error: small}, then: {P: 28, I: 0}}
+      - {if: {speed: stop, reach: folded, error: [medium, large]}, then: {P: 32, I: 0}}
+      - {if: {speed: stop, reach: [mid, extended]}, then: {P: 32, I: 0}}             # phase B: I here
+      - {if: {speed: [slow, fast]}, then: {P: 32, I: 0}}
+  wrist_flex:
+    bounds: {P: [24, 32], I: [0, 0]}
+    deadband: {P: 2.0, I: 1.0}
+    rate: {P: 8.0, I: 2.0}
+    rules:
+      - {if: {speed: stop, error: small}, then: {P: 28, I: 0}}
+      - {if: {speed: stop, error: [medium, large]}, then: {P: 32, I: 0}}
+      - {if: {speed: [slow, fast]}, then: {P: 32, I: 0}}
