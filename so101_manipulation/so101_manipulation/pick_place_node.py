@@ -177,7 +177,7 @@ PARAMS = {
     "wood_hold_freeze_mm": (15.0, "wood: while a cube is held, no new cubes enter the memory and known ones move at most this "
                                   "(the held cube shows up as phantom boxes on the table)"),
     "wood_auto_id_min": (10, "cube ids >= this always use the wood profile (wood detector ids); <= 0 = off"),
-    "wood_gripper_torque_limit": (450.0, "wood: gripper torque limit during the grasp, 0.1 % units (45 %)"),
+    "wood_gripper_torque_limit": (300.0, "wood: gripper torque limit during the grasp, 0.1 % units (30 %)"),
     "wood_squeeze_deg": (4.0, "wood: hold target = contact angle - this (never below the floor)"),
     "wood_squeeze_mm": (4.0, "wood: floor = angle of (width - this - wood_size_uncertainty_mm); together capped at 10 mm (soft_grasp.MAX_SQUEEZE_MM)"),
     "wood_close_speed_deg_s": (8.0, "wood: closing speed inside the contact window"),

@@ -47,6 +47,19 @@ import cube_tracking as ct
 # colours of the printed sheet (K0..K5), RGB 0..1
 CUBE_COLOURS = [(0.96, 0.55, 0.55), (0.45, 0.70, 0.95), (0.50, 0.85, 0.50),
                 (0.98, 0.75, 0.40), (0.70, 0.55, 0.95), (0.95, 0.50, 0.80)]
+# wooden cubes (ids >= 10, numbered like their sticker): no printed colour, so a fixed colour per
+# id from 15 hues (id % 15), any 15 consecutive ids distinct. Same table as cube_color() in
+# so101_dashboard/src/robot_view.cpp.
+WOOD_COLOURS_255 = [(247, 94, 94), (94, 247, 217), (247, 94, 155), (94, 247, 155), (247, 94, 217),
+                    (94, 247, 94), (217, 94, 247), (155, 247, 94), (155, 94, 247), (217, 247, 94),
+                    (94, 94, 247), (247, 217, 94), (94, 155, 247), (247, 155, 94), (94, 217, 247)]
+
+
+def cube_colour(k):
+    """RGB 0..1 of cube k: the printed sheet's colour for the paper cubes, a fixed hue per id for wood."""
+    if k >= 10:
+        return tuple(v / 255.0 for v in WOOD_COLOURS_255[k % 15])
+    return CUBE_COLOURS[k % len(CUBE_COLOURS)]
 _UNIT_CORNERS = np.array([[x, y, z] for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)])
 CUBE_EDGES = [(i, j) for i in range(8) for j in range(i + 1, 8) if bin(i ^ j).count("1") == 1]
 
@@ -298,7 +311,7 @@ class CubeDetector(Node):
             m.header.frame_id, m.header.stamp = self.target_frame, stamp
             self.fill_pose(m.pose, tr.centre, tr.yaw)
             m.scale.x = m.scale.y = m.scale.z = edge
-            r, g, b = CUBE_COLOURS[k % len(CUBE_COLOURS)]
+            r, g, b = cube_colour(k)
             m.color.r, m.color.g, m.color.b, m.color.a = r, g, b, 0.9 if fresh else 0.35
             arr.markers.append(m)
             label = Marker(ns="cube_labels", id=k, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
@@ -326,7 +339,7 @@ class CubeDetector(Node):
         used = {i for e in cubes for i in e.faces}
         for marker_id, px in detections:
             k = cd.cube_of(marker_id)
-            colour = (80, 80, 80) if k is None else tuple(int(255 * v) for v in CUBE_COLOURS[k % len(CUBE_COLOURS)][::-1])
+            colour = (80, 80, 80) if k is None else tuple(int(255 * v) for v in cube_colour(k)[::-1])
             if marker_id in good and cubes and marker_id not in used:
                 colour = (0, 165, 255)     # seen, but dropped as an outlier
             cv2.polylines(img, [px.astype(np.int32)], True, colour if marker_id in good else (0, 0, 255), 2)
@@ -345,7 +358,7 @@ class CubeDetector(Node):
                     continue
                 px, _ = cv2.fisheye.projectPoints(corners_c.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), self.K, self.D)
                 px = px.reshape(-1, 2).astype(np.int32)
-                colour = tuple(int(255 * v) for v in CUBE_COLOURS[e.cube % len(CUBE_COLOURS)][::-1])
+                colour = tuple(int(255 * v) for v in cube_colour(e.cube)[::-1])
                 for i, j in CUBE_EDGES:
                     cv2.line(img, tuple(px[i]), tuple(px[j]), colour, 2, cv2.LINE_AA)
                 top = px[np.argmin(px[:, 1])]

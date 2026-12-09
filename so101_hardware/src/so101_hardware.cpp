@@ -85,7 +85,23 @@ CallbackReturn SO101Hardware::on_init(const hardware_interface::HardwareComponen
       };
     torque_command_.push_back(has(joint.command_interfaces));
     torque_state_.push_back(has(joint.state_interfaces));
+    auto has_both = [](const auto & interfaces) {
+        auto one = [&](const char * n) {
+            return std::any_of(interfaces.begin(), interfaces.end(), [&](const auto & i) {return i.name == n;});
+          };
+        return one("p_coefficient") && one("i_coefficient");
+      };
+    gain_command_.push_back(has_both(joint.command_interfaces));
+    gain_state_.push_back(has_both(joint.state_interfaces));
+    gain_allowed_.push_back(gain_command_.back());
+    try {
+      gain_bounds_.push_back(gain_command_.back() ? resolve_gain_bounds(info, joint, gains_.back()) : GainBounds{});
+    } catch (const std::invalid_argument & e) {
+      RCLCPP_FATAL(LOGGER, "%s", e.what());
+      return CallbackReturn::ERROR;
+    }
   }
+  gains_applied_ = gains_;
   // Telemetry interfaces are optional: all four on every joint, or none.
   telemetry_ = std::all_of(info.joints.begin(), info.joints.end(), [](const auto & joint) {
       return std::count_if(joint.state_interfaces.begin(), joint.state_interfaces.end(), [](const auto & si) {
@@ -96,15 +112,31 @@ CallbackReturn SO101Hardware::on_init(const hardware_interface::HardwareComponen
       return gpio.name == "torque" && !gpio.command_interfaces.empty() &&
              gpio.command_interfaces.front().name == "enable";
     });
+  heartbeat_gpio_ = std::any_of(info.gpios.begin(), info.gpios.end(), [](const auto & gpio) {
+      return gpio.name == "gains" && std::any_of(gpio.command_interfaces.begin(), gpio.command_interfaces.end(),
+               [](const auto & ci) {return ci.name == "heartbeat";});
+    });
+  heartbeat_ = Heartbeat(std::stod(param(info, "gain_timeout_s", "0.5")));
+  std::string runtime_gains;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (gain_command_[i]) {
+      runtime_gains += (runtime_gains.empty() ? ", runtime P/I on " : " ") + joints_[i].name + " (P " +
+                       std::to_string(gain_bounds_[i].p_min) + ".." + std::to_string(gain_bounds_[i].p_max) +
+                       ", I 0.." + std::to_string(gain_bounds_[i].i_max) + ")";
+    }
+  }
+  if (!runtime_gains.empty() && !heartbeat_gpio_) {
+    RCLCPP_WARN(LOGGER, "runtime gain interfaces without the gains/heartbeat GPIO: the commands are never used");
+  }
   std::string runtime_limits;
   for (size_t i = 0; i < joints_.size(); ++i) {
     if (torque_command_[i]) {
       runtime_limits += (runtime_limits.empty() ? ", runtime torque limit on " : " ") + joints_[i].name + "/torque_limit";
     }
   }
-  RCLCPP_INFO(LOGGER, "%zu joints from %s%s%s%s", joints_.size(), calibration_file.c_str(),
+  RCLCPP_INFO(LOGGER, "%zu joints from %s%s%s%s%s", joints_.size(), calibration_file.c_str(),
               telemetry_ ? ", with load/current/temperature/voltage" : "",
-              torque_gpio_ ? ", torque switch on torque/enable" : "", runtime_limits.c_str());
+              torque_gpio_ ? ", torque switch on torque/enable" : "", runtime_limits.c_str(), runtime_gains.c_str());
   return CallbackReturn::SUCCESS;
 }
 
@@ -128,6 +160,19 @@ CallbackReturn SO101Hardware::on_configure(const rclcpp_lifecycle::State &)
                      j.name.c_str(), j.id, offset, j.homing_offset);
         bus_.reset();
         return CallbackReturn::ERROR;
+      }
+    }
+    // Runtime gains are written many times per minute. With the EEPROM lock off they would go to
+    // flash and wear it: only allowed on a servo whose lock is on.
+    for (size_t i = 0; i < joints_.size(); ++i) {
+      if (!gain_command_[i]) {
+        continue;
+      }
+      const auto lock = bus_->read(joints_[i].id, EEPROM_LOCK, 1);
+      gain_allowed_[i] = !lock.empty() && lock[0] == 1;
+      if (!gain_allowed_[i]) {
+        RCLCPP_ERROR(LOGGER, "%s (id %d): EEPROM lock is off, runtime gains disabled on this joint (they would wear the flash)",
+                     joints_[i].name.c_str(), joints_[i].id);
       }
     }
   } catch (const FeetechError & e) {
@@ -170,6 +215,15 @@ CallbackReturn SO101Hardware::on_activate(const rclcpp_lifecycle::State &)
       if (torque_state_[i]) {
         set_state(j.name + "/torque_limit", static_cast<double>(torque_ceiling_[i]));
       }
+      gains_applied_[i] = gains_[i];
+      if (gain_command_[i]) {  // a stale scheduler value does not come back
+        set_command(j.name + "/p_coefficient", std::numeric_limits<double>::quiet_NaN());
+        set_command(j.name + "/i_coefficient", std::numeric_limits<double>::quiet_NaN());
+      }
+      if (gain_state_[i]) {
+        set_state(j.name + "/p_coefficient", static_cast<double>(gains_[i].p));
+        set_state(j.name + "/i_coefficient", static_cast<double>(gains_[i].i));
+      }
       bus_->write_u8(j.id, TORQUE_ENABLE, 1);
     }
   } catch (const FeetechError & e) {
@@ -182,6 +236,13 @@ CallbackReturn SO101Hardware::on_activate(const rclcpp_lifecycle::State &)
   }
   torque_on_ = true;
   resync_ = false;
+  gains_resend_ = false;
+  heartbeat_.restart();
+  heartbeat_was_fresh_ = false;
+  if (heartbeat_gpio_) {
+    set_command("gains/heartbeat", std::numeric_limits<double>::quiet_NaN());
+    set_state("gains/heartbeat", 0.0);
+  }
   if (torque_gpio_) {
     set_command("torque/enable", 1.0);
     set_state("torque/enable", 1.0);
@@ -283,6 +344,13 @@ return_type SO101Hardware::read(const rclcpp::Time &, const rclcpp::Duration &)
     if (torque_state_[i]) {
       set_state(joints_[i].name + "/torque_limit", static_cast<double>(torque_applied_[i]));
     }
+    if (gain_state_[i]) {
+      set_state(joints_[i].name + "/p_coefficient", static_cast<double>(gains_applied_[i].p));
+      set_state(joints_[i].name + "/i_coefficient", static_cast<double>(gains_applied_[i].i));
+    }
+  }
+  if (heartbeat_gpio_) {
+    set_state("gains/heartbeat", heartbeat_was_fresh_ ? 1.0 : 0.0);   // 1 = the runtime gains are in use
   }
   return return_type::OK;
 }
@@ -308,6 +376,7 @@ void SO101Hardware::set_torque(bool on)
         limits.push_back(torque_limit_bytes(v));
       }
       bus_->sync_write(ids_, TORQUE_LIMIT, limits);
+      gains_resend_ = true;   // the same precaution for the runtime gains
     }
     torque_on_ = on;
     RCLCPP_INFO(LOGGER, on ? "torque on, holding the present pose" : "torque off: the arm moves freely");
@@ -352,7 +421,63 @@ void SO101Hardware::write_torque_limits()
   }
 }
 
-return_type SO101Hardware::write(const rclcpp::Time &, const rclcpp::Duration &)
+void SO101Hardware::write_gains(double now_s)
+{
+  // P/D/I of the joints whose target changed, in one SYNC WRITE of registers 21..23 (RAM: the
+  // EEPROM lock was checked on configure). Nothing is sent in the cycles where nothing changed.
+  bool any = false;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    any = any || gain_allowed_[i];
+  }
+  if (!any) {
+    return;
+  }
+  const bool fresh = heartbeat_gpio_ && heartbeat_.update(get_command<double>("gains/heartbeat"), now_s);
+  if (fresh != heartbeat_was_fresh_) {
+    if (fresh) {
+      RCLCPP_INFO(LOGGER, "gain scheduler heartbeat: runtime gains in use");
+    } else {
+      RCLCPP_WARN(LOGGER, "gain scheduler heartbeat lost or stopped (> %.2f s): back to the parameter gains",
+                  heartbeat_.timeout_s());
+    }
+    heartbeat_was_fresh_ = fresh;
+  }
+  std::vector<uint8_t> ids;
+  std::vector<std::vector<uint8_t>> data;
+  std::vector<std::pair<size_t, ServoGains>> changed;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (!gain_allowed_[i]) {
+      continue;
+    }
+    const auto & name = joints_[i].name;
+    const auto g = gains_target(get_command<double>(name + "/p_coefficient"), get_command<double>(name + "/i_coefficient"),
+                                fresh, gains_[i], gain_bounds_[i]);
+    const auto & a = gains_applied_[i];
+    if (gains_resend_ || g.p != a.p || g.i != a.i || g.d != a.d) {
+      ids.push_back(joints_[i].id);
+      data.push_back(gain_bytes(g));
+      changed.emplace_back(i, g);
+    }
+  }
+  if (ids.empty()) {
+    gains_resend_ = false;
+    return;
+  }
+  try {
+    bus_->sync_write(ids, P_COEFFICIENT, data);
+    gains_resend_ = false;
+  } catch (const FeetechError & e) {
+    // the targets stay: tried again next cycle
+    RCLCPP_WARN_THROTTLE(LOGGER, *rclcpp::Clock::make_shared(), 1000, "gains: %s", e.what());
+    return;
+  }
+  for (const auto & [i, g] : changed) {
+    RCLCPP_DEBUG(LOGGER, "%s P %d I %d", joints_[i].name.c_str(), g.p, g.i);
+    gains_applied_[i] = g;
+  }
+}
+
+return_type SO101Hardware::write(const rclcpp::Time & time, const rclcpp::Duration &)
 {
   if (torque_gpio_) {
     const double enable = get_command<double>("torque/enable");
@@ -362,6 +487,7 @@ return_type SO101Hardware::write(const rclcpp::Time &, const rclcpp::Duration &)
   }
   // Before the goals, so a lowered limit is in place when a close command arrives in the same cycle.
   write_torque_limits();
+  write_gains(time.seconds());
   if (!torque_on_) {
     return return_type::OK;  // limp: no goals to send
   }

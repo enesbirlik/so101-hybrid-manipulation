@@ -25,6 +25,7 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>trajectory_msgs</exec_depend>
   <exec_depend>so101_description</exec_depend>
+  <exec_depend>so101_manipulation</exec_depend>  <!-- so101_gain_bench.py: arm and table model for the path check -->
   <exec_depend>xacro</exec_depend>
 
   <export>

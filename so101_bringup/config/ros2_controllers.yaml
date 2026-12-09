@@ -11,6 +11,12 @@ controller_manager:
       type: forward_command_controller/ForwardCommandController
     gripper_torque_controller:
       type: forward_command_controller/ForwardCommandController
+    gain_p_controller:
+      type: forward_command_controller/ForwardCommandController
+    gain_i_controller:
+      type: forward_command_controller/ForwardCommandController
+    gain_heartbeat_controller:
+      type: forward_command_controller/ForwardCommandController
 
 arm_controller:
   ros__parameters:
@@ -48,3 +54,23 @@ gripper_torque_controller:
   ros__parameters:
     joints: [gripper]
     interface_name: torque_limit
+
+# Runtime servo gains for the fuzzy gain scheduler (so101_control/fuzzy_gain_scheduler). Order of
+# the data: shoulder_lift, elbow_flex, wrist_flex. -1 = that joint's parameter gain (xacro joint_gains;
+# not NaN: forward_command_controller drops a whole message holding a NaN).
+# Clamped by the hardware to P 16..32 and I 0..i_max (0 unless raised in the xacro). Used only while
+# /gain_heartbeat_controller/commands keeps changing: stopped for 0.5 s = the parameter gains.
+gain_p_controller:
+  ros__parameters:
+    joints: [shoulder_lift, elbow_flex, wrist_flex]
+    interface_name: p_coefficient
+
+gain_i_controller:
+  ros__parameters:
+    joints: [shoulder_lift, elbow_flex, wrist_flex]
+    interface_name: i_coefficient
+
+gain_heartbeat_controller:
+  ros__parameters:
+    joints: [gains]
+    interface_name: heartbeat
