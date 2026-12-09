@@ -89,6 +89,7 @@ def analyse_sweep(t, ref, fb, speed, shaping=None):
     if len(idx) == 0:
         return None
     err, rip, rip_lp, stalls, freqs, dur = [], [], [], [], [], 0.0
+    by_dir = {}   # lag per direction of motion (gravity makes it differ on the lift / elbow)
     for g in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
         g = g[(t[g] > t[g[0]] + 0.3) & (t[g] < t[g[-1]] - 0.3)]
         if len(g) < 50:
@@ -97,6 +98,7 @@ def analyse_sweep(t, ref, fb, speed, shaping=None):
         sgn = np.sign(np.mean(vref[g]))
         rr = rr - sgn * math.radians(sh.get("ff_deg", 0.0))            # the nominal path, not the shaped one
         err.append(np.degrees(rr - ff) * sgn)   # > 0 = behind the command
+        by_dir.setdefault("lag_pos" if sgn > 0 else "lag_neg", []).append(err[-1])
         a, b = np.polyfit(tt, ff, 1)
         res = np.degrees(ff - (a * tt + b))
         rip.append(res)
@@ -116,6 +118,7 @@ def analyse_sweep(t, ref, fb, speed, shaping=None):
     return dict(lag_mean=float(e.mean()), lag_pp=float(np.ptp(e)),
                 ripple_pp=float(np.mean([np.ptp(x) for x in rip])), ripple_rms=float(np.sqrt(np.mean(r ** 2))),
                 ripple_lp_pp=float(np.mean([np.ptp(x) for x in rip_lp])),
+                **{k: float(np.concatenate(v).mean()) for k, v in by_dir.items()},
                 ripple_hz=float(np.median(freqs)), stalls=len(stalls),
                 stall_max_ms=float(1000 * max(stalls)) if stalls else 0.0, const_s=float(dur))
 
@@ -190,7 +193,7 @@ def camera_jitter(frames, mode, window_s=1.0, min_share=0.6):
 
 # ---------------------------------------------------------------- tables
 COLS = [("test", "test", "{}"), ("joint", "joint", "{}"), ("speed", "rad/s", "{:.2f}"),
-        ("lag_mean", "lag °", "{:.2f}"), ("ripple_pp", "ripple p-p °", "{:.2f}"), ("ripple_lp_pp", "ripple 10Hz-lp °", "{:.2f}"), ("stalls", "stalls>80ms", "{}"),
+        ("lag_mean", "lag °", "{:.2f}"), ("lag_pos", "lag + °", "{:.2f}"), ("lag_neg", "lag − °", "{:.2f}"), ("ripple_pp", "ripple p-p °", "{:.2f}"), ("ripple_lp_pp", "ripple 10Hz-lp °", "{:.2f}"), ("stalls", "stalls>80ms", "{}"),
         ("stall_max_ms", "max ms", "{:.0f}"), ("err_mean", "static err °", "{:+.2f}"),
         ("fb_pp", "enc p-p °", "{:.2f}"), ("ticks_per_s", "ticks/s", "{:.1f}"), ("current_ma", "mA", "{:.0f}"),
         ("jitter_px_rms", "cam jitter px rms", "{:.2f}"), ("jitter_px_pp", "cam p-p px", "{:.2f}"),
