@@ -20,6 +20,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 SURFACE, PAGE = "#191919", "#0b0b0b"
+FIGSIZE = (19.2, 10.8)   # inches at 100 dpi; --size changes it
+BARE = False             # --bare: no title / subtitle (a video template draws its own)
 INK, INK2 = "#efefef", "#9c9c9c"
 GRID, AXIS = "#303030", "#474747"
 FIXED, FUZZY = "#338ced", "#e76624"     # categorical slots 1 and 2, dark steps (validated)
@@ -45,17 +47,22 @@ def summary(d):
     return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
 
 
-def fig(title, subtitle):
-    f, ax = plt.subplots(figsize=(19.2, 10.8), dpi=100)
-    f.subplots_adjust(left=0.08, right=0.86, top=0.80, bottom=0.16)
-    f.text(0.08, 0.925, title, color=INK, fontsize=36, fontweight="bold")
-    f.text(0.08, 0.875, subtitle, color=INK2, fontsize=22)
+def fig(title, subtitle, labels_right=False):
+    f, ax = plt.subplots(figsize=FIGSIZE, dpi=100)
+    f.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    if BARE:
+        f.subplots_adjust(left=0.13, right=0.80 if labels_right else 0.96, top=0.88, bottom=0.12)
+    else:
+        f.subplots_adjust(left=0.08, right=0.86, top=0.80, bottom=0.16)
+        f.text(0.08, 0.925, title, color=INK, fontsize=36, fontweight="bold")
+        f.text(0.08, 0.875, subtitle, color=INK2, fontsize=22)
     ax.set_axisbelow(True)
     return f, ax
 
 
 def tracking_error(day, base, fuzzy, out):
-    f, ax = fig("Shoulder tracking error, 0.05 rad/s sweep",
+    f, ax = fig("Shoulder tracking error, 0.05 rad/s sweep", labels_right=True, subtitle=
                 "reference − measured, shoulder_lift ±12° at mid reach · fixed P 24 vs fuzzy P (16–32)")
     for tag, col, label in ((base, FIXED, "fixed gains"), (fuzzy, FUZZY, "fuzzy gains")):
         head, s, _ = load(os.path.join(day, tag, "sweep_lift_0.05.jsonl"))
@@ -69,7 +76,7 @@ def tracking_error(day, base, fuzzy, out):
     ax.set_xlabel("time [s]")
     ax.set_ylabel("error [deg]")
     ax.legend(loc="upper right", ncol=2, bbox_to_anchor=(1.0, 1.12))
-    f.savefig(os.path.join(out, "1_tracking_error.png"))
+    f.savefig(facecolor=SURFACE, fname=os.path.join(out, "1_tracking_error.png"))
     plt.close(f)
 
 
@@ -96,7 +103,7 @@ def lag_by_speed(day, bases, fuzzy, out):
     ax.set_ylim(0, max(np.nanmax(b), np.nanmax(z)) * 1.25)
     ax.grid(axis="x", visible=False)
     ax.legend(loc="upper right", ncol=2, bbox_to_anchor=(1.0, 1.12))
-    f.savefig(os.path.join(out, "2_lag_by_speed.png"))
+    f.savefig(facecolor=SURFACE, fname=os.path.join(out, "2_lag_by_speed.png"))
     plt.close(f)
 
 
@@ -127,14 +134,14 @@ def camera_jitter(day, bases, fuzzy, out):
     ax.set_ylabel("jitter [px rms, 640×360]")
     ax.grid(axis="x", visible=False)
     ax.legend(loc="upper right", ncol=2, bbox_to_anchor=(1.0, 1.12))
-    f.savefig(os.path.join(out, "3_camera_jitter.png"))
+    f.savefig(facecolor=SURFACE, fname=os.path.join(out, "3_camera_jitter.png"))
     plt.close(f)
 
 
 def gain_timeline(day, fuzzy, out):
     order = ["hold_folded", "hold_look", "hold_extended", "sweep_lift_0.05", "sweep_lift_0.1", "sweep_lift_0.3"]
     names = ["folded", "LOOK", "stretched", "sweep 0.05", "0.1", "0.3"]
-    f, ax = fig("Shoulder P chosen by the fuzzy scheduler", "20 Hz, per test of the bench run · "
+    f, ax = fig("Shoulder P chosen by the fuzzy scheduler", labels_right=True, subtitle="20 Hz, per test of the bench run · "
                 "fixed gain for comparison: P 24 · limits P 16–32")
     t0 = 0.0
     for test, label in zip(order, names):
@@ -151,25 +158,33 @@ def gain_timeline(day, fuzzy, out):
         tt = t - t[0] + t0
         ax.step(tt, pv, where="post", color=FUZZY, linewidth=3)
         ax.axvspan(t0, tt[-1], color="#ffffff", alpha=0.03 if order.index(test) % 2 else 0.0)
-        ax.text((t0 + tt[-1]) / 2, 33.0, label, ha="center", color=INK2, fontsize=20)
+        k = order.index(test)
+        ax.text((t0 + tt[-1]) / 2, 33.9 if (BARE and k % 2) else 33.0, label, ha="center", color=INK2,
+                fontsize=18 if BARE else 20)
         t0 = tt[-1] + 2.0
     ax.axhline(24, color=FIXED, linewidth=2.5, linestyle="--")
     ax.text(t0, 24, "  fixed 24", color=INK, va="center", fontsize=22)
     ax.text(t0, 30, "  fuzzy P", color=INK, va="center", fontsize=22)
-    ax.set_ylim(15, 34.5)
+    ax.set_ylim(15, 35.0)
     ax.set_xlabel("time [s] (tests back to back)")
     ax.set_ylabel("P coefficient")
-    f.savefig(os.path.join(out, "4_gain_timeline.png"))
+    f.savefig(facecolor=SURFACE, fname=os.path.join(out, "4_gain_timeline.png"))
     plt.close(f)
 
 
 def main():
+    global FIGSIZE, BARE, SURFACE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("day")
     ap.add_argument("--baseline", default="baseline,baseline2_shadow")
     ap.add_argument("--fuzzy", default="fuzzy_shoulder")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--size", default="1920x1080", help="pixels, e.g. 1000x1020 for the Build Log single panel")
+    ap.add_argument("--surface", default=SURFACE, help="background colour")
+    ap.add_argument("--bare", action="store_true", help="no title / subtitle")
     a = ap.parse_args()
+    w, h = (int(v) for v in a.size.lower().split("x"))
+    FIGSIZE, BARE, SURFACE = (w / 100, h / 100), a.bare, a.surface
     bases = [x for x in a.baseline.split(",") if x]
     out = a.out or os.path.join(a.day, "plots")
     os.makedirs(out, exist_ok=True)
