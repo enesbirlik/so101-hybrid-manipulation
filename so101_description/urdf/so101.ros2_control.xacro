@@ -13,6 +13,18 @@
        runtime gripper/torque_limit command. A joint left out gets the hardware-level <param> if any, else 1000.
        Example: dict(gripper=500). Only used with the real hardware. -->
   <xacro:property name="joint_torque_limits" value="${dict()}"/>
+  <!-- Friction pre-compensation (so101_hardware/include/so101_hardware/friction_offset.hpp): the goal leads
+       the command in the direction of motion by friction_fraction x the breakaway, base_ticks - k x gravity
+       moment arm [cm] x direction (k on shoulder_lift / elbow_flex only). Breakaways measured 2026-12-10:
+       lift 4 (no load) .. 20 ticks against gravity, 1 with it; elbow 10-16 / 1-3; pan 6-8; wrist_flex 4-7.
+       friction_fraction 0 = off. Only used with the real hardware.
+       2026-12-10, real arm at 0.7: slow-sweep lag lift 0.72 -> 0.24 deg (against gravity 1.62 -> 0.63), elbow
+       0.61 -> 0.19, pan 0.59 -> 0.16; largest tip tracking error in pick / place 5-8 -> 2.4-4.5 mm; hover trims
+       about halved; no hunting at rest; stick-slip ripple unchanged. wrist_flex is left out: its constant lead
+       in the descent hid a forced table touch from the shoulder_lift contact watch (lag rise 1.1 < 1.5 deg,
+       2 of 2); without it the touch is seen (2 of 2). -->
+  <xacro:property name="friction_fraction" value="0.7"/>
+  <xacro:property name="joint_friction" value="${dict(shoulder_pan=dict(base=7), shoulder_lift=dict(base=4, k=1.5), elbow_flex=dict(base=4, k=0.75))}"/>
   <xacro:macro name="so101_ros2_control" params="name use_mock_hardware">
     <ros2_control name="${name}" type="system">
       <hardware>
@@ -22,6 +34,7 @@
         <xacro:unless value="${use_mock_hardware}">
           <!-- the ST3215 bus; parameters and defaults in so101_hardware/README.md -->
           <plugin>so101_hardware/SO101Hardware</plugin>
+          <param name="friction_fraction">${friction_fraction}</param>
         </xacro:unless>
       </hardware>
       <xacro:macro name="so101_joint" params="joint p_coefficient:='' d_coefficient:='' i_coefficient:='' torque_limit:='' torque_limit_interface:=false gain_interface:=false">
@@ -31,11 +44,14 @@
         <xacro:property name="d" value="${d_coefficient if d_coefficient != '' else gains.get('d', '')}"/>
         <xacro:property name="i" value="${i_coefficient if i_coefficient != '' else gains.get('i', '')}"/>
         <xacro:property name="tl" value="${torque_limit if torque_limit != '' else joint_torque_limits.get(joint, '')}"/>
+        <xacro:property name="fr" value="${joint_friction.get(joint, dict())}"/>
         <joint name="${joint}">
           <xacro:if value="${p != ''}"><param name="p_coefficient">${p}</param></xacro:if>
           <xacro:if value="${d != ''}"><param name="d_coefficient">${d}</param></xacro:if>
           <xacro:if value="${i != ''}"><param name="i_coefficient">${i}</param></xacro:if>
           <xacro:if value="${tl != ''}"><param name="torque_limit">${tl}</param></xacro:if>
+          <xacro:if value="${'base' in fr}"><param name="friction_base_ticks">${fr['base']}</param></xacro:if>
+          <xacro:if value="${'k' in fr}"><param name="friction_k_ticks_per_cm">${fr['k']}</param></xacro:if>
           <command_interface name="position"/>
           <xacro:if value="${torque_limit_interface}">
             <!-- runtime torque limit, 0.1 % units, clamped to 0..torque_limit; NaN (the start value) = keep -->

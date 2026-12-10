@@ -49,6 +49,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_torque_limit so101_hardware)
   ament_add_gtest(test_runtime_gains test/test_runtime_gains.cpp)
   target_link_libraries(test_runtime_gains so101_hardware)
+  ament_add_gtest(test_friction_offset test/test_friction_offset.cpp)
+  target_link_libraries(test_friction_offset so101_hardware)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

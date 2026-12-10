@@ -39,6 +39,9 @@ Set as `<param>` in the `<hardware>` block of [`so101.ros2_control.xacro`](../so
 | `p_coefficient`, `d_coefficient`, `i_coefficient` | `16`, `32`, `0` | Position loop gains, LeRobot's values for the SO-100/101. The factory P of 32 made the arm shake under MoveIt. They are written on activation with the EEPROM lock on, so they only change RAM: the factory values return after a power cycle. Also the fallback of the runtime gains (below) |
 | `p_min`, `p_max`, `i_max` | `16`, `32`, `0` | Bounds of the runtime P / I commands (joint or hardware level). `i_max` 0 = runtime I off. The joint's `p_coefficient` / `i_coefficient` must lie inside them, or the start-up stops |
 | `gain_timeout_s` | `0.5` | Runtime gains are dropped when `gains/heartbeat` has not changed for this long |
+| `friction_fraction` | `0` (xacro: `0.7`) | Friction pre-compensation: the goal leads the command in the direction of motion by this fraction of the joint's breakaway (`include/so101_hardware/friction_offset.hpp`). 0 = off |
+| `friction_base_ticks`, `friction_k_ticks_per_cm` | `0`, `0` | Per joint (xacro `joint_friction`): breakaway = max(1, base − k × gravity moment arm [cm] × direction); k is used on `shoulder_lift` / `elbow_flex` (moment arm from the commanded angles). base 0 = no offset on that joint |
+| `friction_rate_deg_s`, `friction_v_on` | `20`, `0.003` | How fast the offset may change (no goal step when the direction turns); command speed [rad/s] that sets the direction (it is kept while the command stands still) |
 
 ## State interfaces
 
