@@ -18,6 +18,7 @@
 #include "so101_hardware/runtime_gains.hpp"
 #include "so101_hardware/servo_gains.hpp"
 #include "so101_hardware/torque_limit.hpp"
+#include "so101_hardware/friction_offset.hpp"
 
 namespace so101_hardware
 {
@@ -97,6 +98,14 @@ private:
   bool resync_ = false;
   std::vector<int> hold_ticks_;
   std::vector<int> present_ticks_;   // from the last read
+  // Friction pre-compensation (friction_offset.hpp): off while friction_fraction is 0.
+  double friction_fraction_ = 0.0;
+  double friction_rate_ = 0.35;      // rad/s, how fast the offset may change (20 deg/s)
+  double friction_v_on_ = 0.003;     // rad/s, command speed that sets the direction
+  std::vector<FrictionModel> friction_;
+  std::vector<FrictionOffset> friction_state_;
+  double last_write_s_ = std::numeric_limits<double>::quiet_NaN();
+  void reset_friction();
 };
 
 }  // namespace so101_hardware

@@ -80,6 +80,21 @@ CallbackReturn SO101Hardware::on_init(const hardware_interface::HardwareComponen
       return CallbackReturn::ERROR;
     }
     torque_applied_.push_back(torque_ceiling_.back());
+    FrictionModel fm;
+    try {
+      auto num = [&](const char * key, double fallback) {
+          const std::string * t = detail::find_param(joint.parameters, key);
+          return t ? std::stod(*t) : fallback;
+        };
+      fm.base_ticks = num("friction_base_ticks", 0.0);
+      fm.k_ticks_per_cm = num("friction_k_ticks_per_cm", 0.0);
+    } catch (const std::exception & e) {
+      RCLCPP_FATAL(LOGGER, "%s: bad friction parameter (%s)", joint.name.c_str(), e.what());
+      return CallbackReturn::ERROR;
+    }
+    fm.arm = joint.name == "shoulder_lift" ? GravityArm::shoulder_lift :
+      joint.name == "elbow_flex" ? GravityArm::elbow_flex : GravityArm::none;
+    friction_.push_back(fm);
     auto has = [](const auto & interfaces) {
         return std::any_of(interfaces.begin(), interfaces.end(), [](const auto & i) {return i.name == "torque_limit";});
       };
@@ -102,6 +117,21 @@ CallbackReturn SO101Hardware::on_init(const hardware_interface::HardwareComponen
     }
   }
   gains_applied_ = gains_;
+  friction_fraction_ = std::stod(param(info, "friction_fraction", "0.0"));
+  friction_rate_ = std::stod(param(info, "friction_rate_deg_s", "20.0")) * M_PI / 180.0;
+  friction_v_on_ = std::stod(param(info, "friction_v_on", "0.003"));
+  friction_state_.assign(joints_.size(), FrictionOffset{});
+  if (friction_fraction_ > 0.0) {
+    std::string f;
+    for (size_t i = 0; i < joints_.size(); ++i) {
+      if (friction_[i].base_ticks > 0.0) {
+        f += (f.empty() ? "" : ", ") + joints_[i].name + " " + std::to_string(friction_[i].base_ticks).substr(0, 4) +
+             (friction_[i].k_ticks_per_cm != 0.0 ? " + " + std::to_string(friction_[i].k_ticks_per_cm).substr(0, 4) + "/cm" : "");
+      }
+    }
+    RCLCPP_INFO(LOGGER, "friction offset %.2f x breakaway (ticks: %s), %.0f deg/s", friction_fraction_, f.c_str(),
+                friction_rate_ * 180.0 / M_PI);
+  }
   // Telemetry interfaces are optional: all four on every joint, or none.
   telemetry_ = std::all_of(info.joints.begin(), info.joints.end(), [](const auto & joint) {
       return std::count_if(joint.state_interfaces.begin(), joint.state_interfaces.end(), [](const auto & si) {
@@ -236,6 +266,7 @@ CallbackReturn SO101Hardware::on_activate(const rclcpp_lifecycle::State &)
   }
   torque_on_ = true;
   resync_ = false;
+  reset_friction();
   gains_resend_ = false;
   heartbeat_.restart();
   heartbeat_was_fresh_ = false;
@@ -270,6 +301,14 @@ CallbackReturn SO101Hardware::on_cleanup(const rclcpp_lifecycle::State &)
 {
   bus_.reset();
   return CallbackReturn::SUCCESS;
+}
+
+void SO101Hardware::reset_friction()
+{
+  for (auto & f : friction_state_) {
+    f.reset();
+  }
+  last_write_s_ = std::numeric_limits<double>::quiet_NaN();
 }
 
 double SO101Hardware::to_rad(const JointCalibration & c, int ticks) const
@@ -367,6 +406,7 @@ void SO101Hardware::set_torque(bool on)
       bus_->sync_write(ids_, GOAL_POSITION, goals);
       hold_ticks_ = present_ticks_;
       resync_ = true;
+      reset_friction();
     }
     bus_->sync_write(ids_, TORQUE_ENABLE, std::vector<std::vector<uint8_t>>(ids_.size(), {on ? uint8_t{1} : uint8_t{0}}));
     if (on) {
@@ -492,12 +532,32 @@ return_type SO101Hardware::write(const rclcpp::Time & time, const rclcpp::Durati
     return return_type::OK;  // limp: no goals to send
   }
   std::vector<int> targets;
+  std::vector<double> cmds;
+  for (const auto & j : joints_) {
+    cmds.push_back(get_command<double>(j.name + "/position"));
+    if (!std::isfinite(cmds.back())) {
+      return return_type::OK;  // no command yet
+    }
+  }
+  const double now = time.seconds();
+  const double dt = std::isfinite(last_write_s_) ? now - last_write_s_ : 0.0;
+  last_write_s_ = now;
+  auto cmd_of = [&](const char * name) {
+      for (size_t k = 0; k < joints_.size(); ++k) {
+        if (joints_[k].name == name) {return cmds[k];}
+      }
+      return 0.0;
+    };
+  const double lift = cmd_of("shoulder_lift"), elbow = cmd_of("elbow_flex"), wrist = cmd_of("wrist_flex");
   bool near_hold = true;
   for (size_t i = 0; i < joints_.size(); ++i) {
     const auto & j = joints_[i];
-    const double cmd = get_command<double>(j.name + "/position");
-    if (!std::isfinite(cmd)) {
-      return return_type::OK;  // no command yet
+    double cmd = cmds[i];
+    if (friction_fraction_ > 0.0 && friction_[i].base_ticks > 0.0 && !resync_) {
+      const auto & fm = friction_[i];
+      const double arm = gravity_arm_cm(fm.arm, lift, elbow, wrist);
+      cmd += friction_state_[i].update(cmd, dt, friction_fraction_, 2.0 * M_PI / TICKS_PER_TURN, friction_rate_,
+                                       friction_v_on_, [&](int d) {return breakaway_ticks(fm, arm, d);});
     }
     // Never past the calibrated range (the servos' own position limits as well).
     targets.push_back(std::clamp(to_ticks(j, cmd), j.range_min, j.range_max));
