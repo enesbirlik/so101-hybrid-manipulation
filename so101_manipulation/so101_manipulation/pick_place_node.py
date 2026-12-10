@@ -109,6 +109,8 @@ PARAMS = {
     "reach_file": ("", "reach table published on ~/reach (python3 -m so101_manipulation.reach_map); "
                        "'' = config/reach.yaml of this package"),
     "vertical_tol_deg": (3.0, "jaws count as vertical within this"),
+    "freeze_lift_tilt_deg": (6.0, "lift / retreat of vertical grasps keep shoulder_lift still (its slow turn stick-slips "
+                                  "against gravity); the jaws may lean this much above the grasp; 0 = off"),
     "ik_tolerance_mm": (2.0, "largest IK position error accepted"),
     "roll_limit_deg": (90.0, "|wrist_roll| never beyond this (camera cable)"),
     "min_final_clearance_mm": (3.0, "lowest point of the hand above the table at the grasp pose"),
@@ -233,7 +235,8 @@ class PickPlaceNode(Node):
         self.planner = GraspPlanner(self.model, roll_limit=self.roll_limit, ik_tol_mm=p.ik_tolerance_mm,
                                     vertical_tol_deg=p.vertical_tol_deg, max_tilt_deg=p.max_tilt_deg,
                                     allow_tilt=p.allow_tilt, min_clearance=p.min_final_clearance_mm / 1000,
-                                    tilt_step_deg=p.tilt_step_deg, max_close_elev_deg=p.max_close_elev_deg)
+                                    tilt_step_deg=p.tilt_step_deg, max_close_elev_deg=p.max_close_elev_deg,
+                                    freeze_lift_tilt_deg=p.freeze_lift_tilt_deg)
         self.reach_pub = publish_reach(self, p)     # HOOK(reach): latched ~/reach for the dashboard
         self.planner.roll_map()
         try:

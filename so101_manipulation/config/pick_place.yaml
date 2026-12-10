@@ -46,6 +46,7 @@ cube_pick_place:
     tilt_contact_joint: "auto"  # tilted grasps: 'auto' = joint a push against the jaw axis deflects most, or a name
     reach_file: ""  # reach table for ~/reach; '' = config/reach.yaml of this package
     vertical_tol_deg: 3.0  # jaws count as vertical within this
+    freeze_lift_tilt_deg: 6.0  # lift / retreat of vertical grasps keep shoulder_lift still (0.01-0.04 rad/s up = stick-slip, wobble -45 %); jaws may lean this much above the grasp; 0 = off
     ik_tolerance_mm: 2.0  # largest IK position error accepted
     roll_limit_deg: 90.0  # |wrist_roll| never beyond this (camera cable)
     min_final_clearance_mm: 3.0  # lowest point of the hand above the table at the grasp pose
