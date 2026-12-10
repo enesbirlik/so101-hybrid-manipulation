@@ -102,6 +102,10 @@ class GraspPlan:
     release_deg: float | None = None
     clutter_m: float = math.inf
     clutter_with: str = ""
+    # vertical plans with freeze_lift_tilt_deg: the way back up with shoulder_lift still (one pose per
+    # descent point, same tip, the jaws leaning up to that much), and its top at the hover height
+    ascent: list = field(default_factory=list)
+    ascent_hover: IKResult | None = None
 
     def poses(self) -> list:
         """Every arm pose of the move: hover, descent ... grasp, and the exit of a tilted lift."""
@@ -124,7 +128,11 @@ class GraspPlan:
         hover, then (tilted grasps) straight up to `exit`. The lift, the back-off after a miss and the
         place retreat all use this order, so a tilted hand never drags its jaws sideways through the cube."""
         i = len(self.descent) - 1 if i is None else int(i)
-        poses = [r.q for r in self.descent[:i][::-1]] + [self.hover.q]
+        if self.ascent and self.ascent_hover is not None:
+            # shoulder_lift still up to the hover height, then one quick turn of it into the hover pose
+            poses = [r.q for r in self.ascent[:i][::-1]] + [self.ascent_hover.q, self.hover.q]
+        else:
+            poses = [r.q for r in self.descent[:i][::-1]] + [self.hover.q]
         if exit and self.exit is not None:
             poses.append(self.exit.q)
         return poses
@@ -149,8 +157,16 @@ class GraspPlanner:
     def __init__(self, model: ArmModel, roll_limit: float = math.pi / 2, ik_tol_mm: float = 2.0,
                  vertical_tol_deg: float = 3.0, max_tilt_deg: float = 45.0, close_tol_deg: float = 3.0,
                  allow_tilt: bool = True, min_clearance: float = 0.003, tilt_step_deg: float = 5.0,
-                 max_close_elev_deg: float = 20.0):
+                 max_close_elev_deg: float = 20.0, freeze_lift_tilt_deg: float = 0.0):
         self.m = model
+        # > 0: vertical plans get a way back up (lift / retreat) with shoulder_lift still at its grasp
+        # angle: elbow + wrist_flex carry the straight line, the jaws may lean up to this much above the
+        # grasp (exact at it). The shoulder turns only ~2-7 deg over that line, at 0.01-0.04 rad/s, deep
+        # in its stick-slip band (stalls end at ~0.085 rad/s), and going up it works against gravity
+        # (breakaway 16-20 ticks): tip wobble -45 % in the lift and the retreat on the real arm. The
+        # descent keeps the moving shoulder: its lag is the contact signal, which a still shoulder hides
+        # (a 6 mm push into the table went unseen, 2026-12-10).
+        self.freeze_lift_tilt_deg = freeze_lift_tilt_deg
         self.tilt_step_deg = tilt_step_deg
         self.max_close_elev_deg = max_close_elev_deg
         self.roll_limit = roll_limit
@@ -203,7 +219,7 @@ class GraspPlanner:
         return math.degrees(math.acos(float(np.clip(z[2], -1, 1))))   # approach = -z of gripper_link
 
     def solve(self, target_xy, tip_h, close_yaw, grip, fraction=0.5, vertical_weight=WEIGHT_VERTICAL,
-              roll_hint=0.0, seeds=None, fix_roll=None, roll_weight=0.0) -> IKResult:
+              roll_hint=0.0, seeds=None, fix_roll=None, roll_weight=0.0, fix_lift=None) -> IKResult:
         """Joint angles with the gap point (`fraction` from the fixed to the moving jaw tip at gripper
         angle `grip`) over target_xy, the fixed tip `tip_h` above the table, the jaws as vertical as
         `vertical_weight` asks, and closing along `close_yaw` (None: free, roll pulled to roll_hint
@@ -217,6 +233,8 @@ class GraspPlanner:
         lo, hi = self.lo.copy(), self.hi.copy()
         if fix_roll is not None:
             lo[4], hi[4] = fix_roll - 1e-4, fix_roll + 1e-4
+        if fix_lift is not None:
+            lo[1], hi[1] = fix_lift - 1e-6, fix_lift + 1e-6
 
         def res(x):
             Th = m.hand(x)
@@ -312,8 +330,13 @@ class GraspPlanner:
                 if bad:
                     why = f"descent {bad}"
                     continue
+                frozen = None
+                if self.freeze_lift_tilt_deg > 0 and not tilted:
+                    frozen = self.freeze_lift(centre_xy, cy, grip, fraction, [hh] + heights, steps_[-1])
                 plan = GraspPlan(centre_xy=centre_xy, cube_yaw=cube_yaw, close_yaw=cy if cy is not None else self.close_yaw(r.q),
                                  hover_h=hh, grasp_h=grasp_h, hover=r, descent=steps_, heights=heights, tilted=tilted)
+                if frozen is not None:
+                    plan.ascent_hover, plan.ascent = frozen[0], frozen[1:] + [steps_[-1]]
                 if accept is not None:
                     ok, why_not = accept(plan)
                     if not ok:      # a lower hover only shortens the same descent: next closing option
@@ -372,6 +395,26 @@ class GraspPlanner:
                    + " | ".join(reasons[:5]))
             return None, msg
         return plan, ""
+
+    def freeze_lift(self, centre_xy, close_yaw, grip, fraction, heights, grasp: IKResult):
+        """Hover and descent poses (one per height above the grasp, top first) with shoulder_lift at
+        the grasp's angle; None if any of them misses the point, leans more than freeze_lift_tilt_deg or
+        fails the other checks (the caller keeps the normal descent then)."""
+        lift, out, prev = float(grasp.q[1]), [], grasp
+        tol = self.vertical_tol_deg
+        for h in reversed(heights[:-1]):        # bottom up, each seeded with the pose below
+            s = self.solve(centre_xy, h, close_yaw, grip, fraction, 0.0, roll_hint=prev.roll,
+                           seeds=[prev.q], fix_lift=lift)
+            try:
+                self.vertical_tol_deg = self.freeze_lift_tilt_deg
+                s = self.check(s, grip)
+            finally:
+                self.vertical_tol_deg = tol
+            if not s.ok or abs(s.roll - prev.roll) > math.radians(10):
+                return None
+            out.append(s)
+            prev = s
+        return out[::-1]
 
     def solve_at(self, plan: GraspPlan, h, grip, fraction=0.5, seed=None) -> IKResult:
         """Same grasp as `plan` (closing direction, tilt mode) at another tip height."""
