@@ -28,6 +28,7 @@ setup(
             "so101_cube = so101_manipulation.cli:main",
             "fake_cube_publisher = so101_manipulation.fake_cube_publisher:main",
             "fuzzy_gain_scheduler = so101_manipulation.gain_scheduler_node:main",
+            "so101_fast_pick = so101_manipulation.fast_pick:main",
         ],
     },
 )
