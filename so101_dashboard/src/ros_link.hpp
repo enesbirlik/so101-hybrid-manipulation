@@ -13,6 +13,7 @@
 
 #include <control_msgs/msg/dynamic_joint_state.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -112,6 +113,17 @@ struct Ghost
 };
 
 // A cube from /cubes/tracked (the detector's filter, or the FAKE cube on mock), in base_link.
+// The wrist camera's intrinsics (/wrist_camera/camera_info: equidistant fisheye), to put the cubes
+// into the image (click to select in the CAMERA panel).
+struct CameraModel
+{
+  bool valid = false;
+  std::string frame;
+  int width = 0, height = 0;
+  double fx = 0, fy = 0, cx = 0, cy = 0;
+  double d[4] = {0, 0, 0, 0};
+};
+
 struct TrackedCube
 {
   std::array<float, 3> position{};
@@ -249,6 +261,7 @@ struct State
   LineMarker fov;
   std::map<int, CubeMarker> cubes;     // by cube index
   std::map<int, TrackedCube> tracked;  // by cube index, the last /cubes/tracked
+  CameraModel camera_model;
   PickNodeState pick_node;
   Holding holding;
   PlacedResult placed;
@@ -289,6 +302,7 @@ private:
   rclcpp::Subscription<visualization_msgs::msg::Marker>::SharedPtr fov_sub_;
   rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr cubes_sub_;
   rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr tracked_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr pick_state_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr reach_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr test_sub_;

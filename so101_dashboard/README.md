@@ -20,6 +20,7 @@ Every panel can be hidden and shown again: the **View** menu, the panel names in
 | F3 | **TASKS** | Task buttons, status (with the pick/place phase and its detail), STOP; planner and speed under *motion settings*; the *CUBES* section: pick node online/offline, the held cube, PICK / PLACE / STACK, LOOK | `move_group` (`MoveGroup` action), the trajectory controllers, `/pick_cube`, `/place_cube`, `/cube_pick_place/overview`, `/cube_pick_place/state` |
 | F4 | **TASK LOG** | Results of past tasks, newest first. Hover a result for the whole message and, for a pick or place, every phase with its start time | |
 | F5 | **JOINTS** | Per joint: position, velocity, load, current, temperature, voltage. Right-click a column header to hide or show columns (a *TREND* sparkline column is hidden by default) | `/joint_states`, `/dynamic_joint_states` |
+| F7 | **QUEUE** | Task steps run one after the other (see [Queue](#queue)) | |
 | F6 | **PLOTS** | One metric for all joints over 10, 30 or 60 s; click a joint in the legend to hide it; *pause* freezes the plot | the same |
 | | status bar | Link state, `/joint_states` rate, camera rate, `ROS_DOMAIN_ID`, clock | |
 
@@ -44,6 +45,18 @@ The 3D view also checks its own forward kinematics against TF at the gripper fra
 | LOOK | `/cube_pick_place/overview` (`std_srvs/Trigger`): the arm to a pose where the camera sees the table. Greyed out when the pick node does not offer the service |
 
 Scripts (UNFOLD, LIFT, FAST, KNOCK OVER) are read as they run: their last output line is the live status detail and the result in the TASK LOG (e.g. `OK | at cube 0.99s | ... | done 3.06s`, or why it did not start). One task runs at a time. Named states are read from `so101_moveit_config/config/so101.srdf`. The planner (Pilz PTP or OMPL RRTConnect) and the velocity and acceleration scaling apply to the next task.
+
+## Queue
+
+Steps typed like the CLI, one per line: `pick 52`, `place 20 -18 [yaw]`, `stack 57`, `fast 53 17 6`, `knock 51 [mid|out|in|left|right] [top]`, `look` (cm, deg). The **+Q** buttons next to PICK, PLACE HERE, STACK ON, FAST and KNOCK OVER add the step for the present selection; *+ place there* adds a place at the last table click. **RUN** starts the first step not done yet, **PAUSE** lets the running step finish and starts nothing new, a failed step stops the queue with its result (fix it, then **RESUME**). Steps can be moved up and deleted; *save* / *load* use `~/.local/state/so101_dashboard/queue.txt` (plain lines, `#` comments). The queue runs with its panel closed.
+
+## More cube tools
+
+- **TASK LOG → PHASES:** each pick / place phase (or the `| step 1.23s` marks a helper script prints) as a coloured bar; hover for the phase and its time.
+- **3D VIEW → pickability:** a ring under each cube on the table by its nearest neighbour: green ≥ 6 cm, amber 4–6 cm (depends on the closing direction), red < 4 cm (the pick node's clutter check will likely refuse; *KNOCK OVER* with *top only* nudges a cube out).
+- **KNOCK OVER preview:** while its controls are hovered, the 3D view draws the sweep (down beside the stack, across, up).
+- **CAMERA → click a cube:** on the wrist camera topics the cubes are put into the image (`/wrist_camera/camera_info`, equidistant fisheye, TF) and labelled; a click selects the nearest one within 40 px, the selected one is ringed.
+- **CALIBRATE FAST:** `so101_fast_pick --calibrate`, the arm's static error over 12 table points 5 cm up (~1 min); FAST adds it to its commands.
 
 ## Pick and place a cube
 

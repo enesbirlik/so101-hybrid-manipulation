@@ -171,6 +171,23 @@ RosLink::RosLink(State & state)
     });
   tracked_sub_ = create_subscription<vision_msgs::msg::Detection3DArray>(
     "/cubes/tracked", 10, [this](const vision_msgs::msg::Detection3DArray & msg) {on_tracked(msg);});
+  camera_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+    "/wrist_camera/camera_info", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::CameraInfo & msg) {
+      CameraModel c;
+      c.valid = msg.k[0] > 0 && msg.width > 0;
+      c.frame = msg.header.frame_id;
+      c.width = static_cast<int>(msg.width);
+      c.height = static_cast<int>(msg.height);
+      c.fx = msg.k[0];
+      c.fy = msg.k[4];
+      c.cx = msg.k[2];
+      c.cy = msg.k[5];
+      for (size_t i = 0; i < 4 && i < msg.d.size(); ++i) {
+        c.d[i] = msg.d[i];
+      }
+      std::lock_guard<std::mutex> lock(state_.mutex);
+      state_.camera_model = c;
+    });
   // the pick node's state, if it publishes one (latched): idle/busy and the held cube
   pick_state_sub_ = create_subscription<std_msgs::msg::String>(
     "/cube_pick_place/state", rclcpp::QoS(1).transient_local().reliable(),
