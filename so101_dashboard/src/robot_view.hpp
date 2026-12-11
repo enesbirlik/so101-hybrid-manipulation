@@ -93,6 +93,7 @@ private:
   Vector3 focus_{0.12f, 0.0f, 0.1f};
   bool scanlines_ = true;
   bool labels_ = true;
+  bool pickability_ = true;   // a ring under each table cube: clear / tight / blocked for the pick node
 
   double fk_error_mm_ = -1.0;   // FK vs TF at the gripper frame, -1 = not checked yet
   double fk_checked_at_ = -10.0;

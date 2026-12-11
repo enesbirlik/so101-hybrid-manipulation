@@ -182,6 +182,9 @@ struct CubeSelection
   // knock over (so101_topple)
   int topple_dir = 0;       // index into TOPPLE_DIRS
   bool topple_top_only = false;
+  bool has_click = false;   // the last table click (nothing held), for typing a queue step
+  float cx = 0.0f, cy = 0.0f;
+  double knock_hover_at = -1.0;   // now_s() while the KNOCK OVER controls are hovered: the 3D view previews the sweep
   std::string message;      // why the last click was refused
   double message_at = -1.0;
 };
@@ -204,6 +207,9 @@ struct TaskLogEntry
   double duration = 0.0;
   bool ok = false;
   std::string details;   // tooltip: the phases a pick/place went through
+  // The timeline: each phase and when it began, s from the task start (pick/place feedback, or the
+  // "| step 1.23s" marks a helper script prints, e.g. so101_fast_pick)
+  std::vector<std::pair<std::string, double>> phases;
 };
 
 // Frame timing for the test hook's `perf` command: means over the last PerfStats::N frames. GUI thread only.
@@ -249,11 +255,13 @@ struct State
   ReachTable reach;
   CubeSelection selection;
   std::deque<std::string> test_commands;   // SO101_DASHBOARD_TEST=1: from /so101_dashboard/test
+  std::string focus_window;                // test hook: bring this panel to the front next frame
   std::string screenshot;                  // file name of a requested screenshot (test hook)
   PerfStats perf;                          // GUI thread only
 
   TaskStatus task;
   std::deque<TaskLogEntry> task_log;   // newest first
+  uint64_t tasks_finished = 0;         // +1 per finished task (the queue waits on it)
   double torque = NAN;                 // torque/enable state: 1 on, 0 off, NAN unknown
   Ghost ghost;
 };

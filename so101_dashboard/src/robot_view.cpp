@@ -15,6 +15,7 @@
 
 #include "panels.hpp"
 #include "pick_place_ui.hpp"
+#include "queue.hpp"
 #include "tasks.hpp"
 #include "theme.hpp"
 
@@ -1344,6 +1345,68 @@ void RobotView::draw_pick_place_3d() const
       Vector3{selection_.x, selection_.y, table_top_ + 0.10f}, theme::to_raylib(ImVec4(theme::OK.x, theme::OK.y,
       theme::OK.z, 0.5f)));
   }
+  // pickability: a ring on the table under every cube standing on it, by its nearest neighbour
+  if (pickability_ && !holding_) {
+    for (const auto & c : cubes_) {
+      if (c.state == CubeState::Held || c.marker.position[2] - table_top_ > 0.025f) {
+        continue;   // in the jaws, or on another cube
+      }
+      float nearest = 99.0f;
+      for (const auto & o : cubes_) {
+        if (o.index != c.index && o.state != CubeState::Held) {
+          nearest = std::min(nearest, std::hypot(o.marker.position[0] - c.marker.position[0],
+            o.marker.position[1] - c.marker.position[1]) * 100.0f);
+        }
+      }
+      const int level = pick_clearance(nearest);
+      const ImVec4 & col = level == 2 ? theme::OK : level == 1 ? theme::AMBER : theme::ALERT;
+      const Color ring = theme::to_raylib(ImVec4(col.x, col.y, col.z, 0.9f * c.alpha));
+      const Color disc = theme::to_raylib(ImVec4(col.x, col.y, col.z, 0.28f * c.alpha));
+      const Vector3 at{c.marker.position[0], c.marker.position[1], table_top_ + 0.0005f};
+      DrawCylinder(at, 0.029f, 0.029f, 0.001f, 28, disc);     // a flat disc around the cube's foot
+      for (float r : {0.028f, 0.029f, 0.030f}) {
+        DrawCircle3D(Vector3{at.x, at.y, at.z + 0.0012f}, r, Vector3{1, 0, 0}, 0.0f, ring);
+      }
+    }
+  }
+  // KNOCK OVER preview while its controls are hovered: the jaws come down at the start, sweep to the end
+  if (!holding_ && selection_.cube >= 0 && now_s() - selection_.knock_hover_at < 0.25) {
+    const ViewCube * sel = nullptr;
+    for (const auto & c : cubes_) {
+      if (c.index == selection_.cube) {
+        sel = &c;
+      }
+    }
+    if (sel != nullptr) {
+      float sx = 0, sy = 0, top = 0;
+      int n = 0;
+      for (const auto & c : cubes_) {   // the stack: cubes within 2.5 cm of the selected one
+        if (c.state != CubeState::Held && std::hypot(c.marker.position[0] - sel->marker.position[0],
+          c.marker.position[1] - sel->marker.position[1]) < 0.025f)
+        {
+          sx += c.marker.position[0];
+          sy += c.marker.position[1];
+          top = std::max(top, c.marker.position[2]);
+          ++n;
+        }
+      }
+      sx /= n;
+      sy /= n;
+      float dx = 0, dy = 0;
+      topple_direction(sx, sy, selection_.topple_dir, dx, dy);
+      const float stand = 0.015f + 0.015f + 0.015f, through = 0.075f;
+      const Vector3 s{sx - dx * stand, sy - dy * stand, top}, e{s.x + dx * through, s.y + dy * through, top};
+      const Color amber = theme::to_raylib(theme::AMBER);
+      const Color faint = theme::to_raylib(ImVec4(theme::AMBER.x, theme::AMBER.y, theme::AMBER.z, 0.45f));
+      const float h = 0.014f;
+      const Vector3 e0{e.x - dx * h, e.y - dy * h, top};
+      DrawCylinderEx(Vector3{s.x, s.y, top + 0.03f}, s, 0.0015f, 0.0015f, 8, faint);   // down beside the stack
+      DrawCylinderEx(s, e0, 0.003f, 0.003f, 10, amber);                                // the sweep
+      DrawCylinderEx(e0, e, 0.008f, 0.0f, 12, amber);                                  // arrow head
+      DrawCylinderEx(e, Vector3{e.x, e.y, top + 0.035f}, 0.0015f, 0.0015f, 8, faint);  // and up again
+      DrawSphere(s, 0.005f, amber);
+    }
+  }
 }
 
 std::string RobotView::click(State & state, Vector2 px)
@@ -1414,6 +1477,11 @@ std::string RobotView::click(State & state, Vector2 px)
     } else {
       sel.cube = -1;
       sel.fast_target = false;
+      if (hit_table) {
+        sel.has_click = true;
+        sel.cx = tx;
+        sel.cy = ty;
+      }
       snprintf(buf, sizeof(buf), "deselected");
     }
     return buf;
@@ -1566,6 +1634,24 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
         state.selection.topple_top_only = top == "top";
       }
       result = knock_over_selected(state, tasks) ? "knock over started" : "knock over not started";
+    } else if (cmd == "view") {   // view yaw pitch distance fx fy fz: the 3D camera (orbit angles in rad, m)
+      in >> yaw_ >> pitch_ >> distance_ >> focus_.x >> focus_.y >> focus_.z;
+    } else if (cmd == "focus") {   // focus <PANEL NAME>: bring a panel's tab to the front
+      std::string name;
+      std::getline(in, name);
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.focus_window = name.substr(name.find_first_not_of(' '));
+    } else if (cmd == "queue_run") {
+      queue_start();
+    } else if (cmd == "knock_preview") {   // show the KNOCK OVER sweep for 5 s
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.selection.knock_hover_at = now_s() + 5.0;
+    } else if (cmd == "queue") {   // queue <step...>: add a step as typed in the QUEUE panel
+      std::string rest;
+      std::getline(in, rest);
+      QueueStep step;
+      std::string why;
+      result = parse_step(rest, step, why) ? (queue_add(step), "queued: " + step.text()) : "not queued: " + why;
     } else if (cmd == "look") {
       result = tasks.start_look() ? "look started" : "look not started";
     } else if (cmd == "stop") {
@@ -1719,6 +1805,13 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
   ImGui::Checkbox("labels", &labels_);
   ImGui::SameLine();
   ImGui::Checkbox("scanlines", &scanlines_);
+  ImGui::SameLine();
+  ImGui::Checkbox("pickability", &pickability_);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("a ring under each cube on the table, by its nearest neighbour:\n"
+      "green >= 6 cm (clear), amber 4-6 cm (depends on the closing direction), red < 4 cm\n"
+      "(the pick node will likely refuse; KNOCK OVER 'top only' nudges a cube out)");
+  }
   if (fk_error_mm_ >= 0) {
     char buf[48];
     snprintf(buf, sizeof(buf), "FK/TF %.1f mm", fk_error_mm_);

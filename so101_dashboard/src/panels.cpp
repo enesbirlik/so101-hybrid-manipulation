@@ -381,6 +381,49 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   ImGui::End();
 }
 
+namespace
+{
+ImVec4 phase_colour(const std::string & phase)
+{
+  static const std::pair<const char *, ImVec4> known[] = {
+    {"search", theme::DIM}, {"approach", theme::CYAN}, {"refine", ImVec4(0.55f, 0.62f, 1.0f, 1.0f)},
+    {"descend", theme::AMBER}, {"grasp", theme::ROSE}, {"verify", theme::DIM}, {"lift", theme::OK},
+    {"carry", theme::CYAN}, {"release", theme::ROSE}, {"retreat", theme::OK}, {"setup", theme::DIM}};
+  for (const auto & [name, c] : known) {
+    if (phase.rfind(name, 0) == 0) {
+      return c;
+    }
+  }
+  static const ImVec4 cycle[] = {theme::CYAN, theme::AMBER, theme::ROSE, theme::OK, ImVec4(0.55f, 0.62f, 1.0f, 1.0f)};
+  return cycle[std::hash<std::string>{}(phase) % 5];
+}
+}  // namespace
+
+// The phases of one task as a bar: each phase's share of the task time, its name on hover.
+void draw_phase_bar(const TaskLogEntry & e)
+{
+  const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetTextLineHeight() * 0.7f;
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+  if (e.phases.empty() || e.duration <= 0.0) {
+    return;
+  }
+  ImDrawList * dl = ImGui::GetWindowDrawList();
+  const float y0 = p0.y + (ImGui::GetTextLineHeight() - h) / 2;
+  const double total = std::max(e.duration, e.phases.back().second + 1e-3);
+  const float mx = ImGui::GetIO().MousePos.x, my = ImGui::GetIO().MousePos.y;
+  for (size_t k = 0; k < e.phases.size(); ++k) {
+    const double a = e.phases[k].second, b = k + 1 < e.phases.size() ? e.phases[k + 1].second : total;
+    const float x0 = p0.x + static_cast<float>(a / total) * w, x1 = p0.x + static_cast<float>(b / total) * w;
+    ImVec4 c = phase_colour(e.phases[k].first);
+    c.w = 0.85f;
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(std::max(x0 + 1.0f, x1 - 1.0f), y0 + h), ImGui::GetColorU32(c), 2.0f);
+    if (mx >= x0 && mx < x1 && my >= p0.y && my < p0.y + ImGui::GetTextLineHeight() && ImGui::IsWindowHovered()) {
+      ImGui::SetTooltip("%s: %.2f s (from +%.2f s)", e.phases[k].first.c_str(), b - a, a);
+    }
+  }
+}
+
 void draw_task_log(State & state, bool * open)
 {
   if (!ImGui::Begin(WIN_TASK_LOG, open)) {
@@ -396,11 +439,12 @@ void draw_task_log(State & state, bool * open)
     std::lock_guard<std::mutex> lock(state.mutex);
     state.task_log.clear();
   }
-  if (ImGui::BeginTable("log", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp)) {
+  if (ImGui::BeginTable("log", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("TIME", ImGuiTableColumnFlags_WidthFixed, 80);
     ImGui::TableSetupColumn("TASK", ImGuiTableColumnFlags_WidthFixed, 130);
     ImGui::TableSetupColumn("RESULT");
+    ImGui::TableSetupColumn("PHASES", ImGuiTableColumnFlags_WidthFixed, 150);
     ImGui::TableSetupColumn("TIME s", ImGuiTableColumnFlags_WidthFixed, 60);
     ImGui::TableHeadersRow();
     for (const auto & e : log) {
@@ -421,6 +465,8 @@ void draw_task_log(State & state, bool * open)
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
       }
+      ImGui::TableNextColumn();
+      draw_phase_bar(e);
       ImGui::TableNextColumn();
       ImGui::Text("%6.1f", e.duration);
     }
