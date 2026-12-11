@@ -516,6 +516,22 @@ void draw_cube_section(State & state, TaskRunner & tasks)
 
   draw_cube_actions(state, tasks, ui, "tasks");
 
+  // fast move calibration: the arm's static error over the table, used by FAST
+  {
+    const char * why = script_blocked(ui);
+    ImGui::BeginDisabled(why != nullptr);
+    if (ImGui::Button("CALIBRATE FAST", ImVec2(150, 0))) {
+      const std::string tool = manipulation_tool("so101_fast_pick");
+      if (!tool.empty()) {
+        tasks.start_process("CALIBRATE FAST", {tool, "--calibrate"});
+      }
+    }
+    ImGui::EndDisabled();
+    tooltip(why ? why : "so101_fast_pick --calibrate: the hand stops 5 cm over 12 table points (about 1 min)\n"
+      "and the static error of every joint is saved; FAST adds it to its commands, like the pick\n"
+      "node's hover trim. Run it again after the gains or the friction offset change");
+    ImGui::SameLine();
+  }
   // look at the table
   const bool look_ok = ui.look_online && !ui.running && !ui.limp;
   ImGui::BeginDisabled(!look_ok);
