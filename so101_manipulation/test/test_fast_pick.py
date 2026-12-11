@@ -16,3 +16,10 @@ def test_velocities_pass_through_and_stop():
 def test_grip_held():
     assert grip_held(12.0, 8.5)                   # a 30 mm cube between the jaws
     assert not grip_held(9.6, 8.5)                # empty jaws stop ~1 deg above the command
+
+
+def test_grip_state():
+    from so101_manipulation.fast_pick import grip_state
+    assert grip_state(9.6, 8.5) == "empty"
+    assert grip_state(11.9, 8.5) == "held"
+    assert grip_state(14.8, 8.5) == "skewed"      # caught across an edge: fell out in the carry

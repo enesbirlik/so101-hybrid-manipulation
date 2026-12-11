@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import sys
 import threading
 import time
 
@@ -48,6 +49,15 @@ def grip_held(measured_deg, hold_deg, margin_deg=2.0):
     return measured_deg > hold_deg + margin_deg
 
 
+def grip_state(measured_deg, hold_deg, max_deg=13.5, margin_deg=2.0):
+    """'empty', 'held', or 'skewed': jaws stopped wider than a square grip of the cube allows (30 mm cube
+    held face to face: 11.6-12.9 deg). A cube caught across an edge stopped the jaws at 14.8 deg
+    and fell out in the carry, 2 of 3 times (2026-12-11)."""
+    if not grip_held(measured_deg, hold_deg, margin_deg):
+        return "empty"
+    return "skewed" if measured_deg > max_deg else "held"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cube", help="cube number or cube_<k>")
@@ -58,6 +68,11 @@ def main():
     ap.add_argument("--open-deg", type=float, default=30.0)
     ap.add_argument("--torque", type=float, default=300.0, help="gripper torque limit during the grasp, 0.1 %%")
     ap.add_argument("--arrive-deg", type=float, default=2.5, help="close / open when every arm joint is this near the pose")
+    ap.add_argument("--max-grip-deg", type=float, default=13.5,
+                    help="jaws stopped wider than this = the cube is caught across an edge (30 mm cube: 11.6-12.9 deg square)")
+    ap.add_argument("--retries", type=int, default=1, help="new attempts (fresh LOOK detection) after a skewed grip")
+    ap.add_argument("--release-back-mm", type=float, default=4.0,
+                    help="the jaws back off this far toward the fixed jaw before rising off the placed cube")
     ap.add_argument("--release-deg", type=float, default=20.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
     ap.add_argument("--preclose-deg", type=float, default=20.0,
@@ -238,7 +253,20 @@ def main():
         time.sleep(0.2 * S)
         g = grip.get("deg", 0.0)
         out["grip_deg"] = round(g, 2)
-        if not grip_held(g, a.hold_deg):
+        gs = grip_state(g, a.hold_deg, a.max_grip_deg)
+        if gs == "skewed":
+            # caught across an edge: put it back down where it was, let go, and try again from LOOK
+            mark("SKEWED")
+            arm_goal([pick.hover.q] + down, [0.25 * S] + [0.25 * S + 0.3 * S * (k + 1) / nd for k in range(nd)])
+            arrive(pick.grasp.q, a.arrive_deg, 1.0 + S)
+            grip_to(a.open_deg, 0.15 * S)
+            jaws_open(a.release_deg, 0.6)
+            up = pl.backed_retreat(pick, math.radians(a.open_deg), a.release_back_mm / 1000, 0.035)
+            wait_done(arm_goal(up, [0.35 * S * (k + 1) / len(up) for k in range(len(up))]), 5)
+            out.update(ok=False, regrip=True, why=f"jaws at {g:.1f} deg (> {a.max_grip_deg}): caught across an edge, "
+                                                  "put back", steps=log)
+            return
+        if gs == "empty":
             mark("MISS")
             arm_goal([pick.hover.q], [0.3 * S])          # replaces the carry
             time.sleep(0.35 * S)
@@ -248,13 +276,19 @@ def main():
         mark("held")
         ok = arrive(place.grasp.q, a.arrive_deg, 0.8 + 1.0 * S)
         mark("at target" if ok else "at target (late)")
+        # where the cube is let go: between the jaw tips (measured joints), and which way the fixed jaw sits
+        qr = q_arm()
+        fx, mv = m.tips(qr, math.radians(grip.get("deg", a.hold_deg)))[1:]
+        u = (fx - mv)[:2] / max(1e-9, float(np.linalg.norm((fx - mv)[:2])))
+        out["release_gap_cm"] = [round(float(v) * 100, 2) for v in ((fx + mv) / 2)[:2]]
+        out["fixed_jaw_dir"] = [round(float(v), 3) for v in u]
         # Release: the jaws must be clear of the cube before the hand moves, and the hand leaves straight
         # up along the descent line. Leaving at once, in one joint-space move, swept the half-open jaws
         # sideways and pushed the cube up to 1.4 cm off its target (user, 2026-12-11).
         grip_to(a.open_deg, 0.15 * S)
         opened = jaws_open(a.release_deg, 0.6)
         mark("released" if opened else "released (late)")
-        up = place.retreat_poses()
+        up = pl.backed_retreat(place, math.radians(a.open_deg), a.release_back_mm / 1000, 0.035)
         code = wait_done(arm_goal(up, [0.35 * S * (k + 1) / len(up) for k in range(len(up))]), 5)
         mark("done")
         out.update(ok=code == 0, total_s=log[-1][1], steps=log)
@@ -271,6 +305,10 @@ def main():
         ex.shutdown()
         n.destroy_node()
         rclpy.shutdown()
+        if out.get("regrip") and a.retries > 0:     # here: a `return` in the chain skips anything after finally
+            print(f"retrying ({a.retries} left)", flush=True)
+            argv = [x for i, x in enumerate(sys.argv) if not (x == "--retries" or (i > 0 and sys.argv[i - 1] == "--retries"))]
+            os.execv(sys.executable, [sys.executable] + argv + ["--retries", str(a.retries - 1)])
 
 
 if __name__ == "__main__":
