@@ -115,9 +115,9 @@ PARAMS = {
     "roll_limit_deg": (90.0, "|wrist_roll| never beyond this (camera cable)"),
     "min_final_clearance_mm": (3.0, "lowest point of the hand above the table at the grasp pose"),
     # close-up refinement
-    "refine_max_iter": (2, "close-up refinements at the hover"),
-    "trim_tol_deg": (0.3, "hover trim: stop when every measured arm joint is within this of the plan"),
-    "trim_max_iter": (2, "hover trim: correction moves at most (each applies the whole measured error)"),
+    "refine_max_iter": (1, "close-up refinements at the hover (1: re-target once, no second look; second looks only confirmed, 0.1-0.2 mm) (2026-12-11)"),
+    "trim_tol_deg": (0.5, "hover trim: stop when every measured arm joint is within this of the plan (0.5 deg ~ 1.2 mm at the tip; with the friction offset the trims are <= 0.6 deg) (2026-12-11)"),
+    "trim_max_iter": (1, "hover trim: correction moves at most (each applies the whole measured error; one pass placed cubes within 1-5 mm) (2026-12-11)"),
     "trim_max_bias_deg": (5.0, "hover trim: largest correction added to a joint command"),
     "trim_move_s": (0.4, "hover trim: duration of one correction move"),
     "trim_settle_s": (0.25, "hover trim: wait before each measurement"),
@@ -136,7 +136,7 @@ PARAMS = {
     "descend_contact_lag_deg": (1.5, "contact zone: lag rise over the moving baseline = contact"),
     "free_descent_lag_deg": (4.5, "descent above the contact zone: lag over the hover baseline that stops it (safety net)"),
     "contact_warmup_s": (0.4, "contact zone: the first part of the move learns the moving lag baseline"),
-    "contact_zone_speed_factor": (1.0, "contact zone: descent speed x this (0.5 halved it; slow joints stick-slip, the hand shook more at 3-6 deg/s than at 12, 2026-11-23)"),
+    "contact_zone_speed_factor": (0.5, "contact zone: descent speed x this (0.5 of 0.4 = the old 0.2 rad/s; the free part above runs at 0.4; a 1 cm forced table touch stopped at 2.7-2.8 cm either way) (2026-12-11)"),
     "final_trim_tol_m": (0.003, "after the descent: trim again when the tip ended higher than its goal by more than this"),
     "contact_zone_m": (0.035, "the last part of the descent (tip within this of its goal) runs with the tight contact threshold"),
     "descend_lag_samples": (15, "controller states averaged after each step"),
@@ -147,7 +147,7 @@ PARAMS = {
     "close_slow_lead_deg": (3.5, "the slow part starts this far above the window (the contact baseline warms up)"),
     "open_during_approach": (True, "open the jaws during the move to the hover (the path is checked for closed, "
                                    "half-open and open jaws) instead of before it"),
-    "open_speed_deg_s": (20.0, "opening speed (release, abort)"),
+    "open_speed_deg_s": (40.0, "opening speed (release, abort)"),
     "contact_lag_deg": (1.0, "contact when measured - commanded (= -(controller lag), positive when blocked) is this "
                                 "far above its free-closing baseline"),
     "contact_samples": (3, "consecutive samples over the threshold"),
@@ -182,7 +182,7 @@ PARAMS = {
     "wood_gripper_torque_limit": (300.0, "wood: gripper torque limit during the grasp, 0.1 % units (30 %)"),
     "wood_squeeze_deg": (4.0, "wood: hold target = contact angle - this (never below the floor)"),
     "wood_squeeze_mm": (4.0, "wood: floor = angle of (width - this - wood_size_uncertainty_mm); together capped at 10 mm (soft_grasp.MAX_SQUEEZE_MM)"),
-    "wood_close_speed_deg_s": (8.0, "wood: closing speed inside the contact window"),
+    "wood_close_speed_deg_s": (16.0, "wood: closing speed inside the contact window (16: contact widths 29.6-30.9 mm for a 30 mm cube, same as at 8) (2026-12-11)"),
     "wood_size_uncertainty_mm": (6.0, "wood: vision size error (overview pose, synthetic: up to 5.8 mm), widens the contact window and lowers the floor"),
     "sim_contact_deg": (NAN, "MOCK ONLY: pretend a cube blocks the jaws at this angle (NaN = off); "
                              "refused unless robot_description uses mock_components"),
@@ -204,8 +204,8 @@ PARAMS = {
     # motion / safety
     "transit_speed": (0.9, "rad/s, transit"),
     "approach_speed": (0.45, "rad/s, re-targeting at the hover"),
-    "descend_speed": (0.2, "rad/s, descent steps"),
-    "lift_speed": (0.3, "rad/s, lift / retreat"),
+    "descend_speed": (0.4, "rad/s, descent above the contact zone (inside it: x contact_zone_speed_factor)"),
+    "lift_speed": (0.45, "rad/s, lift / retreat"),
     "min_move_s": (0.8, "shortest move"),
     "settle_s": (0.3, "pause after each move"),
     "transit_clearance_mm": (45.0, "lowest point (arm, camera, carried cube) above the table on transits; "
