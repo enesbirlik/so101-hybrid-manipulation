@@ -16,6 +16,7 @@
 #include "camera_view.hpp"
 #include "layout.hpp"
 #include "panels.hpp"
+#include "queue.hpp"
 #include "robot_view.hpp"
 #include "ros_link.hpp"
 #include "tasks.hpp"
@@ -86,6 +87,16 @@ int main(int argc, char ** argv)
     ClearBackground(sd::theme::to_raylib(sd::theme::BG));
     rlImGuiBegin();
     layout.begin_frame(STATUS_BAR_H);
+    {
+      std::string focus;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        focus.swap(state.focus_window);
+      }
+      if (!focus.empty()) {
+        ImGui::SetWindowFocus(focus.c_str());
+      }
+    }
     // a closed panel is not drawn at all (and a closed camera panel stops the image subscription)
     if (bool * open = layout.open(sd::WIN_VIEW); *open) {
       const auto view_start = Clock::now();
@@ -110,6 +121,10 @@ int main(int argc, char ** argv)
     }
     if (bool * open = layout.open(sd::WIN_JOINTS); *open) {
       sd::draw_joints(state, open);
+    }
+    sd::run_queue(state, tasks);   // the queue runs with its panel closed too
+    if (bool * open = layout.open(sd::WIN_QUEUE); *open) {
+      sd::draw_queue(state, tasks, open);
     }
     if (bool * open = layout.open(sd::WIN_PLOTS); *open) {
       sd::draw_plots(state, open);

@@ -23,3 +23,13 @@ def test_grip_state():
     assert grip_state(9.6, 8.5) == "empty"
     assert grip_state(11.9, 8.5) == "held"
     assert grip_state(14.8, 8.5) == "skewed"      # caught across an edge: fell out in the carry
+
+
+def test_bias_at():
+    import numpy as np
+    from so101_manipulation.fast_pick import bias_at
+    pts = [{"xy": [0.2, 0.0], "err": [0, 0.01, 0.02, 0, 0]}, {"xy": [0.3, 0.0], "err": [0, 0.03, 0.0, 0, 0]}]
+    assert np.allclose(bias_at([], (0.2, 0.0)), 0)
+    assert np.allclose(bias_at(pts, (0.2, 0.001)), pts[0]["err"])          # on a point: that point
+    mid = bias_at(pts, (0.25, 0.0))
+    assert np.allclose(mid[1:3], [0.02, 0.01])                             # half way: the mean

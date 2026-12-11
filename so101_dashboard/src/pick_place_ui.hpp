@@ -61,6 +61,15 @@ bool stack_on_target(State & state, TaskRunner & tasks);
 // so101_topple (knock over the stack that holds the selected cube).
 constexpr const char * TOPPLE_DIRS[] = {"mid", "out", "in", "left", "right"};
 bool fast_move_selected(State & state, TaskRunner & tasks);
+// the same scripts with explicit arguments (the queue): cube number, target [m], direction index
+bool start_fast(TaskRunner & tasks, int cube, float x, float y);
+bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only);
+// so101_topple's push direction (unit xy) for a stack at (x, y), TOPPLE_DIRS[dir]
+void topple_direction(float x, float y, int dir, float & dx, float & dy);
+// How freely the pick node can grasp a cube whose nearest neighbour (centre to centre, cm) is this far:
+// 2 clear (>= 6 cm), 1 tight (4-6 cm: depends on the closing direction), 0 blocked (< 4 cm).
+// From 2026-12-11: refusals at 3.2-5.9 cm, grasps at 3.2-4.9 cm, so only a rough guide.
+int pick_clearance(float nearest_cm);
 bool knock_over_selected(State & state, TaskRunner & tasks);
 
 // The controls for the present selection: PICK K<n>, or PLACE HERE / STACK ON with the yaw.

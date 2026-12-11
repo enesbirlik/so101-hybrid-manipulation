@@ -129,7 +129,7 @@ void TaskRunner::log(const std::string & label, const std::string & result, bool
   const std::time_t now = std::time(nullptr);
   std::strftime(clock, sizeof(clock), "%H:%M:%S", std::localtime(&now));
   std::lock_guard<std::mutex> lock(state_.mutex);
-  state_.task_log.push_front(TaskLogEntry{clock, label, result, 0.0, ok, ""});
+  state_.task_log.push_front(TaskLogEntry{clock, label, result, 0.0, ok, "", {}});
   if (state_.task_log.size() > LOG_LENGTH) {
     state_.task_log.pop_back();
   }
@@ -200,6 +200,26 @@ void TaskRunner::finish(bool ok, const std::string & result)
     snprintf(buf, sizeof(buf), "%s%s +%.1f s", entry.details.empty() ? "" : " > ", phase.c_str(),
       at - state_.task.started);
     entry.details += buf;
+    entry.phases.emplace_back(phase, at - state_.task.started);
+  }
+  if (entry.phases.empty()) {
+    // a script's step marks: "OK | at cube 0.99s | closed 1.49s | ..." (each mark = the end of that step)
+    double prev = 0.0;
+    size_t pos = 0;
+    while ((pos = result.find(" | ", pos)) != std::string::npos) {
+      pos += 3;
+      const size_t end = result.find(" | ", pos);
+      const std::string part = result.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+      const size_t sp = part.rfind(' ');
+      if (sp != std::string::npos && part.size() > sp + 2 && part.back() == 's') {
+        try {
+          const double t = std::stod(part.substr(sp + 1, part.size() - sp - 2));
+          entry.phases.emplace_back(part.substr(0, sp), prev);
+          prev = t;
+        } catch (const std::exception &) {
+        }
+      }
+    }
   }
   const std::time_t started = std::time(nullptr) - static_cast<std::time_t>(entry.duration);
   char buf[16];
@@ -210,6 +230,7 @@ void TaskRunner::finish(bool ok, const std::string & result)
     state_.task_log.pop_back();
   }
   state_.task.running = false;
+  ++state_.tasks_finished;
 }
 
 bool TaskRunner::start_named(const std::string & label, const std::string & group, const std::string & name,

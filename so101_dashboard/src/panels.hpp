@@ -12,6 +12,7 @@ constexpr const char * WIN_TASKS = "TASKS";
 constexpr const char * WIN_TASK_LOG = "TASK LOG";
 constexpr const char * WIN_JOINTS = "JOINTS";
 constexpr const char * WIN_PLOTS = "PLOTS";
+constexpr const char * WIN_QUEUE = "QUEUE";
 
 class TaskRunner;
 

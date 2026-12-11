@@ -8,6 +8,7 @@
 #include <ament_index_cpp/get_package_prefix.hpp>
 #include <imgui.h>
 
+#include "queue.hpp"
 #include "tasks.hpp"
 #include "theme.hpp"
 
@@ -258,6 +259,15 @@ void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
       ImGui::EndDisabled();
       ImGui::PopStyleColor(4);
       tooltip(why ? why : "LOOK, then pick and place in one ~3 s chain; a skewed grip is put back and retried");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("+Q##fast")) {
+        QueueStep s;
+        s.kind = QueueStep::Kind::Fast;
+        s.cube = sel.cube;
+        s.x = sel.fx;
+        s.y = sel.fy;
+        queue_add(s);
+      }
     }
   }
   // knock over
@@ -268,14 +278,31 @@ void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
   }
   ImGui::EndDisabled();
   ImGui::PopStyleColor(4);
+  bool knock_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
   tooltip(why ? why : "so101_topple: sweep the closed jaws through the stack that holds this cube, every level\n"
     "from the top down, and again for what still stands. 'top only' on a single cube nudges it\n"
     "out of a cluster. mid = sideways toward the middle of the table (cubes stay in reach)");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(70);
   changed |= ImGui::Combo("##dir", &sel.topple_dir, TOPPLE_DIRS, IM_ARRAYSIZE(TOPPLE_DIRS));
+  knock_hovered |= ImGui::IsItemHovered() || ImGui::IsItemActive();
   ImGui::SameLine();
   changed |= ImGui::Checkbox("top only", &sel.topple_top_only);
+  knock_hovered |= ImGui::IsItemHovered();
+  ImGui::SameLine();
+  if (ImGui::SmallButton("+Q##knock")) {
+    QueueStep s;
+    s.kind = QueueStep::Kind::Knock;
+    s.cube = sel.cube;
+    s.dir = sel.topple_dir;
+    s.top = sel.topple_top_only;
+    queue_add(s);
+  }
+  knock_hovered |= ImGui::IsItemHovered();
+  if (knock_hovered) {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.selection.knock_hover_at = now_s();
+  }
   if (changed) {
     std::lock_guard<std::mutex> lock(state.mutex);
     state.selection.fast = sel.fast;
@@ -288,31 +315,57 @@ void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
 }
 }  // namespace
 
+void topple_direction(float x, float y, int dir, float & dx, float & dy)
+{
+  const float r = std::max(1e-6f, std::hypot(x, y));
+  const float rx = x / r, ry = y / r, sx = -ry, sy = rx;   // radial, and +90 deg (the arm's left)
+  const std::string d = TOPPLE_DIRS[std::clamp(dir, 0, static_cast<int>(IM_ARRAYSIZE(TOPPLE_DIRS)) - 1)];
+  if (d == "out") {dx = rx; dy = ry;} else if (d == "in") {dx = -rx; dy = -ry;} else if (d == "left") {
+    dx = sx; dy = sy;
+  } else if (d == "right") {dx = -sx; dy = -sy;} else if (y < 0) {dx = sx; dy = sy;} else {dx = -sx; dy = -sy;}
+}
+
+int pick_clearance(float nearest_cm)
+{
+  return nearest_cm >= 6.0f ? 2 : nearest_cm >= 4.0f ? 1 : 0;
+}
+
+bool start_fast(TaskRunner & tasks, int cube, float x, float y)
+{
+  const std::string tool = manipulation_tool("so101_fast_pick");
+  return !tool.empty() && tasks.start_process("FAST K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
+}
+
+bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only)
+{
+  const std::string tool = manipulation_tool("so101_topple");
+  if (tool.empty()) {
+    return false;
+  }
+  const int d = std::clamp(dir, 0, static_cast<int>(IM_ARRAYSIZE(TOPPLE_DIRS)) - 1);
+  std::vector<std::string> argv{tool, std::to_string(cube), "--dir", TOPPLE_DIRS[d]};
+  if (top_only) {
+    argv.insert(argv.end(), {"--levels", "top"});
+  }
+  return tasks.start_process(std::string(top_only ? "NUDGE K" : "KNOCK OVER K") + std::to_string(cube), argv);
+}
+
 bool fast_move_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
-  const std::string tool = manipulation_tool("so101_fast_pick");
-  if (ui.sel.cube < 0 || !ui.sel.fast || !ui.sel.fast_target || script_blocked(ui) || tool.empty()) {
+  if (ui.sel.cube < 0 || !ui.sel.fast || !ui.sel.fast_target || script_blocked(ui)) {
     return false;
   }
-  return tasks.start_process("FAST K" + std::to_string(ui.sel.cube),
-    {tool, std::to_string(ui.sel.cube), cm(ui.sel.fx), cm(ui.sel.fy)});
+  return start_fast(tasks, ui.sel.cube, ui.sel.fx, ui.sel.fy);
 }
 
 bool knock_over_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
-  const std::string tool = manipulation_tool("so101_topple");
-  if (ui.sel.cube < 0 || script_blocked(ui) || tool.empty()) {
+  if (ui.sel.cube < 0 || script_blocked(ui)) {
     return false;
   }
-  const int d = std::clamp(ui.sel.topple_dir, 0, static_cast<int>(IM_ARRAYSIZE(TOPPLE_DIRS)) - 1);
-  std::vector<std::string> argv{tool, std::to_string(ui.sel.cube), "--dir", TOPPLE_DIRS[d]};
-  if (ui.sel.topple_top_only) {
-    argv.insert(argv.end(), {"--levels", "top"});
-  }
-  return tasks.start_process(std::string(ui.sel.topple_top_only ? "NUDGE K" : "KNOCK OVER K") +
-    std::to_string(ui.sel.cube), argv);
+  return start_knock(tasks, ui.sel.cube, ui.sel.topple_dir, ui.sel.topple_top_only);
 }
 
 void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, const char * id)
@@ -335,6 +388,14 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
     ImGui::EndDisabled();
     ImGui::PopStyleColor(4);
     tooltip(why ? why : "find the cube with the wrist camera, grasp it from above (/pick_cube); STOP cancels");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+Q##pick")) {
+      QueueStep s;
+      s.kind = QueueStep::Kind::Pick;
+      s.cube = ui.sel.cube;
+      queue_add(s);
+    }
+    tooltip("add 'pick' for this cube to the QUEUE (F7)");
     if (ui.selected_seen && !reach_problem(ui.reach, ui.selected_x, ui.selected_y).empty()) {
       ImGui::TextColored(theme::AMBER, "outside the reach band: the pick may fail");
     }
@@ -353,6 +414,13 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
     }
     ImGui::EndDisabled();
     ImGui::PopStyleColor(4);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+Q##stack")) {
+      QueueStep s;
+      s.kind = QueueStep::Kind::Stack;
+      s.cube = ui.sel.stack_on;
+      queue_add(s);
+    }
     tooltip(why ? why : "put the held cube on top of this one (/place_cube on_cube_id); the hand leaves the\n"
       "third level with the jaws wide open and a small lean (3-level towers built on the real arm)");
   } else if (ui.sel.has_target) {
@@ -364,6 +432,15 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
     }
     ImGui::EndDisabled();
     ImGui::PopStyleColor(4);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+Q##place")) {
+      QueueStep s;
+      s.kind = QueueStep::Kind::Place;
+      s.x = ui.sel.x;
+      s.y = ui.sel.y;
+      s.yaw = ui.sel.any_yaw ? NAN : ui.sel.yaw_deg;
+      queue_add(s);
+    }
     tooltip(why ? why : "put the held cube down here (/place_cube); STOP cancels");
   } else {
     ImGui::TextColored(theme::DIM, "click the table inside the green ring to put %s down,\n"
@@ -439,6 +516,22 @@ void draw_cube_section(State & state, TaskRunner & tasks)
 
   draw_cube_actions(state, tasks, ui, "tasks");
 
+  // fast move calibration: the arm's static error over the table, used by FAST
+  {
+    const char * why = script_blocked(ui);
+    ImGui::BeginDisabled(why != nullptr);
+    if (ImGui::Button("CALIBRATE FAST", ImVec2(150, 0))) {
+      const std::string tool = manipulation_tool("so101_fast_pick");
+      if (!tool.empty()) {
+        tasks.start_process("CALIBRATE FAST", {tool, "--calibrate"});
+      }
+    }
+    ImGui::EndDisabled();
+    tooltip(why ? why : "so101_fast_pick --calibrate: the hand stops 5 cm over 12 table points (about 1 min)\n"
+      "and the static error of every joint is saved; FAST adds it to its commands, like the pick\n"
+      "node's hover trim. Run it again after the gains or the friction offset change");
+    ImGui::SameLine();
+  }
   // look at the table
   const bool look_ok = ui.look_online && !ui.running && !ui.limp;
   ImGui::BeginDisabled(!look_ok);

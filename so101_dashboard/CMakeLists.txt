@@ -67,7 +67,8 @@ add_executable(dashboard
   src/camera_view.cpp
   src/tasks.cpp
   src/layout.cpp
-  src/pick_place_ui.cpp)
+  src/pick_place_ui.cpp
+  src/queue.cpp)
 target_link_libraries(dashboard dashboard_gui ${OpenCV_LIBS} tinyxml2::tinyxml2)
 target_compile_options(dashboard PRIVATE -Wall -Wextra)   # ours only, not the fetched libraries
 target_compile_definitions(dashboard PRIVATE NO_FONT_AWESOME)

@@ -27,7 +27,8 @@ Layout::Layout()
     {WIN_TASKS, ImGuiKey_F3, true},
     {WIN_TASK_LOG, ImGuiKey_F4, true},
     {WIN_JOINTS, ImGuiKey_F5, true},
-    {WIN_PLOTS, ImGuiKey_F6, true}}
+    {WIN_PLOTS, ImGuiKey_F6, true},
+    {WIN_QUEUE, ImGuiKey_F7, true}}
 {
   // "[Dashboard][Panels]" section in imgui.ini: one "NAME=0|1" line per panel
   ImGuiSettingsHandler handler;
@@ -153,6 +154,7 @@ void Layout::dock_space(float status_bar_height)
     ImGui::DockBuilderDockWindow(WIN_CAMERA, camera);
     ImGui::DockBuilderDockWindow(WIN_TASKS, tasks);
     ImGui::DockBuilderDockWindow(WIN_TASK_LOG, log);
+    ImGui::DockBuilderDockWindow(WIN_QUEUE, log);
     ImGui::DockBuilderDockWindow(WIN_JOINTS, joints);
     ImGui::DockBuilderDockWindow(WIN_PLOTS, plots);
     ImGui::DockBuilderFinish(id);

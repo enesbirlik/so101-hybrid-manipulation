@@ -152,7 +152,10 @@ def main():
         t_end = time.time() + 3.0
         while "q" not in state and time.time() < t_end:
             time.sleep(0.02)
-        if node_state.get("state", "idle") != "idle" or node_state.get("holding"):
+        t_end = time.time() + 2.0      # the pick node's latched state (a held cube must stop us)
+        while not node_state and time.time() < t_end:
+            time.sleep(0.02)
+        if node_state.get("state", "idle") != "idle" or node_state.get("held") or node_state.get("holding"):
             raise SystemExit("the pick node is busy or holds a cube: not moving the arm")
         seen = look_and_read()
         target, toppled, m, pl = cube, set(), ArmModel(), None
