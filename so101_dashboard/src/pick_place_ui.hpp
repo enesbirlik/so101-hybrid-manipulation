@@ -56,6 +56,12 @@ std::string reach_problem(const ReachTable & table, float x, float y, bool place
 bool pick_selected(State & state, TaskRunner & tasks);
 bool place_at_target(State & state, TaskRunner & tasks);
 bool stack_on_target(State & state, TaskRunner & tasks);
+// Helper commands of so101_manipulation, run as scripts (their last output line is the result):
+// so101_fast_pick (the selected cube to the fast target, ~3 s, no refine / trim / contact watch) and
+// so101_topple (knock over the stack that holds the selected cube).
+constexpr const char * TOPPLE_DIRS[] = {"mid", "out", "in", "left", "right"};
+bool fast_move_selected(State & state, TaskRunner & tasks);
+bool knock_over_selected(State & state, TaskRunner & tasks);
 
 // The controls for the present selection: PICK K<n>, or PLACE HERE / STACK ON with the yaw.
 // `id` keeps the widgets of the popup and of the TASKS panel apart.

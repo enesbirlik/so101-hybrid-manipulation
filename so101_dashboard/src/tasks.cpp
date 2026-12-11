@@ -1,5 +1,6 @@
 #include "tasks.hpp"
 
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -309,29 +310,91 @@ bool TaskRunner::start_process(const std::string & label, const std::vector<std:
     args.push_back(const_cast<char *>(a.c_str()));
   }
   args.push_back(nullptr);
+  int fds[2] = {-1, -1};
+  if (pipe(fds) != 0) {
+    fds[0] = fds[1] = -1;
+  }
   begin(label);
   const pid_t pid = fork();
   if (pid == 0) {
     setsid();   // its own process group, so stop() reaches its children too
+    if (fds[1] >= 0) {
+      dup2(fds[1], STDOUT_FILENO);
+      dup2(fds[1], STDERR_FILENO);
+      close(fds[0]);
+      close(fds[1]);
+    }
+    setenv("PYTHONUNBUFFERED", "1", 1);
     execv(args[0], args.data());
     _exit(127);
   }
+  if (fds[1] >= 0) {
+    close(fds[1]);
+  }
   if (pid < 0) {
+    if (fds[0] >= 0) {
+      close(fds[0]);
+    }
     finish(false, "fork failed");
     return false;
+  }
+  if (fds[0] >= 0) {
+    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
   }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     child_ = pid;
+    child_out_ = fds[0];
+    out_partial_.clear();
+    out_last_.clear();
   }
   std::lock_guard<std::mutex> lock(state_.mutex);
   state_.task.phase = "running";
   return true;
 }
 
+void TaskRunner::read_child_output()
+{
+  std::string last;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (child_out_ < 0) {
+      return;
+    }
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(child_out_, buf, sizeof(buf))) > 0) {
+      out_partial_.append(buf, static_cast<size_t>(n));
+      size_t nl;
+      while ((nl = out_partial_.find('\n')) != std::string::npos) {
+        std::string line = out_partial_.substr(0, nl);
+        out_partial_.erase(0, nl + 1);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+          line.pop_back();
+        }
+        // rclpy noise at exit is not a result
+        if (!line.empty() && line.find("never retrieved") == std::string::npos &&
+          line.find("Destroyable") == std::string::npos)
+        {
+          out_last_ = line;
+        }
+      }
+    }
+    last = out_last_;
+  }
+  if (!last.empty()) {
+    std::lock_guard<std::mutex> lock(state_.mutex);
+    if (state_.task.running) {
+      state_.task.detail = last;
+    }
+  }
+}
+
 void TaskRunner::poll_process()
 {
+  read_child_output();
   int status = 0;
+  std::string last;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (child_ <= 0 || waitpid(child_, &status, WNOHANG) != child_) {
@@ -339,9 +402,19 @@ void TaskRunner::poll_process()
     }
     child_ = -1;
   }
+  read_child_output();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (child_out_ >= 0) {
+      close(child_out_);
+      child_out_ = -1;
+    }
+    last = out_last_;
+  }
   if (WIFEXITED(status)) {
     const int code = WEXITSTATUS(status);
-    finish(code == 0, code == 0 ? "done" : code == 127 ? "cannot start" : "exit " + std::to_string(code));
+    const std::string what = code == 0 ? "done" : code == 127 ? "cannot start" : "exit " + std::to_string(code);
+    finish(code == 0, last.empty() ? what : (code == 0 ? last : what + ": " + last));
   } else {
     finish(false, "stopped");
   }

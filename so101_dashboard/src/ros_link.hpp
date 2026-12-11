@@ -175,6 +175,13 @@ struct CubeSelection
   float x = 0.0f, y = 0.0f; // that point, base_link [m]
   float yaw_deg = 0.0f;     // yaw of the placed cube
   bool any_yaw = false;     // NaN to the action: the smallest wrist roll change
+  // fast move (so101_fast_pick): with a cube selected and nothing held, a table click sets the target
+  bool fast = false;        // the next table click is the fast-move target
+  bool fast_target = false;
+  float fx = 0.0f, fy = 0.0f;
+  // knock over (so101_topple)
+  int topple_dir = 0;       // index into TOPPLE_DIRS
+  bool topple_top_only = false;
   std::string message;      // why the last click was refused
   double message_at = -1.0;
 };

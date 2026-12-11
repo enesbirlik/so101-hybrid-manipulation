@@ -43,7 +43,8 @@ public:
   // A named state of the SRDF ("arm"/"zero", "gripper"/"open", ...), planned and executed by move_group.
   bool start_named(const std::string & label, const std::string & group, const std::string & name,
     const MotionOptions & options);
-  // A helper script (argv[0] = absolute path); its exit code is the result.
+  // A helper script (argv[0] = absolute path); its exit code is the result. Its stdout / stderr are
+  // read as it runs: the last line shows as the task detail, and is the result in the log.
   bool start_process(const std::string & label, const std::vector<std::string> & argv);
   // Cancels the MoveIt goal, every trajectory controller goal and the script.
   void stop();
@@ -105,6 +106,10 @@ private:
   std::map<std::string, std::map<std::string, std::map<std::string, double>>> named_;  // group -> name -> joints
   rclcpp_action::ClientGoalHandle<MoveGroup>::SharedPtr goal_;
   pid_t child_ = -1;
+  int child_out_ = -1;          // read end of the script's stdout / stderr pipe
+  std::string out_partial_;     // text after the last newline
+  std::string out_last_;        // the last complete, non-empty line
+  void read_child_output();
 };
 
 }  // namespace so101_dashboard
