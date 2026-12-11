@@ -128,6 +128,7 @@ cube_pick_place:
     transit_speed: 0.9  # rad/s, transit
     approach_speed: 0.45  # rad/s, re-targeting at the hover
     descend_speed: 0.4  # rad/s, descent above the contact zone (inside it: x contact_zone_speed_factor)
+    release_back_mm: 4.0  # after a release the jaws back off this far toward the fixed jaw before the hand rises (rising at once pushed the cube ~7 mm forward); 0 = straight up
     lift_speed: 0.45  # rad/s, lift / retreat
     min_move_s: 0.8  # shortest move
     settle_s: 0.3  # pause after each move
