@@ -416,6 +416,32 @@ class GraspPlanner:
             prev = s
         return out[::-1]
 
+    def backed_retreat(self, plan: GraspPlan, grip, back_m, clear_h, i=None) -> list:
+        """Arm poses up from descent point i after a release, with the jaws drawn `back_m` toward the
+        fixed jaw (away from the cube face it rests on) until the tips are `clear_h` above the table;
+        from there the plan's own retreat (retreat_poses). The fixed jaw stays behind the cube while
+        the moving one opens; rising at once dragged it along that face and pushed the cube ~7 mm
+        forward (2026-12-11, user). Vertical plans only; the plain retreat when anything fails."""
+        i = len(plan.descent) - 1 if i is None else int(i)
+        if back_m <= 0 or plan.line is not None or not plan.descent:
+            return plan.retreat_poses(i)
+        _, fixed, moving = self.m.tips(plan.descent[i].q, grip)
+        u = (fixed - moving)[:2]
+        if np.linalg.norm(u) < 1e-6:
+            return plan.retreat_poses(i)
+        xy = np.asarray(plan.centre_xy, float) + u / np.linalg.norm(u) * back_m
+        poses, prev = [], plan.descent[i]
+        for j in range(i, -1, -1):
+            if j < i and plan.heights[j] >= clear_h:
+                return poses + plan.retreat_poses(j + 1)
+            r = self.check(self.solve(xy, plan.heights[j], plan.close_yaw, grip, 0.5, roll_hint=prev.roll,
+                                      seeds=[prev.q]), grip)
+            if not r.ok or abs(r.roll - prev.roll) > math.radians(10):
+                return plan.retreat_poses(i)
+            poses.append(r.q)
+            prev = r
+        return poses + [plan.hover.q]
+
     def solve_at(self, plan: GraspPlan, h, grip, fraction=0.5, seed=None) -> IKResult:
         """Same grasp as `plan` (closing direction, tilt mode) at another tip height."""
         wv = WEIGHT_TILTED if plan.tilted else WEIGHT_VERTICAL

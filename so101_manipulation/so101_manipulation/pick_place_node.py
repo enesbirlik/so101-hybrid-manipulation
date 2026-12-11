@@ -205,6 +205,8 @@ PARAMS = {
     "transit_speed": (0.9, "rad/s, transit"),
     "approach_speed": (0.45, "rad/s, re-targeting at the hover"),
     "descend_speed": (0.4, "rad/s, descent above the contact zone (inside it: x contact_zone_speed_factor)"),
+    "release_back_mm": (4.0, "after a release the jaws back off this far toward the fixed jaw before the hand rises "
+                             "(rising at once pushed the cube ~7 mm forward); 0 = straight up"),
     "lift_speed": (0.45, "rad/s, lift / retreat"),
     "min_move_s": (0.8, "shortest move"),
     "settle_s": (0.3, "pause after each move"),
@@ -1426,7 +1428,10 @@ class PickPlaceNode(Node):
             phase = self.enter("retreat")
             self.feedback("retreat", "up to the hover")
             # one continuous move up, with the bias the descent used
-            r = self.continuous(plan.retreat_poses(i), p.lift_speed, bias=self.arm_bias)
+            # the fixed jaw backs off the cube face before the hand rises (no push on the way up)
+            up = self.planner.backed_retreat(plan, math.radians(plan.release_deg), p.release_back_mm / 1000,
+                                             surface + held_h + 0.005, i)
+            r = self.continuous(up, p.lift_speed, bias=self.arm_bias)
             if not r.ok:
                 raise Fail("retreat", r.error)
             self.clear_released(plan, surface, held, plan.release_deg)

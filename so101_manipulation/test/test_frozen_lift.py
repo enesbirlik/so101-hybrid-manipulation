@@ -40,3 +40,23 @@ def test_frozen_lift_ascent(model, xy):
 def test_off_by_default(model):
     plan, _ = GraspPlanner(model).plan_cube(np.array((0.22, 0.05)), 0.0, 0.3)
     assert not plan.ascent and plan.ascent_hover is None
+
+
+@pytest.mark.parametrize("xy", [(0.20, -0.04), (0.22, 0.05)])
+def test_backed_retreat_draws_the_fixed_jaw_off_the_cube(model, xy):
+    planner = GraspPlanner(model, freeze_lift_tilt_deg=6.0)
+    grip = math.radians(30.0)
+    plan, _ = planner.plan_cube(np.array(xy), 0.0, grip)
+    up = planner.backed_retreat(plan, grip, 0.004, 0.035)
+    _, fixed, moving = model.tips(plan.grasp.q, grip)
+    u = (fixed - moving)[:2] / np.linalg.norm((fixed - moving)[:2])
+    gap0 = model.tips(plan.grasp.q, grip)
+    centre0 = (gap0[1] + gap0[2]) / 2
+    _, f1, m1 = model.tips(up[0], grip)
+    centre1 = (f1 + m1) / 2
+    # first pose: same height, 4 mm toward the fixed jaw
+    assert abs(centre1[2] - centre0[2]) < 0.001
+    assert abs(float((centre1 - centre0)[:2] @ u) - 0.004) < 0.001
+    # ends at the hover, and the plain retreat when back-off is 0
+    assert np.allclose(up[-1], plan.hover.q)
+    assert all(np.allclose(a, b) for a, b in zip(planner.backed_retreat(plan, grip, 0.0, 0.035), plan.retreat_poses()))
