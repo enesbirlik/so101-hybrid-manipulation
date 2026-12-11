@@ -1303,6 +1303,25 @@ void RobotView::draw_pick_place_3d() const
   }
   rlDrawRenderBatchActive();
   rlEnableDepthMask();
+  // the fast-move target: a rose ghost cube and a line from the selected cube
+  if (!holding_ && selection_.fast && selection_.fast_target && selection_.cube >= 0) {
+    constexpr float EDGE = 0.03f;
+    const Color fill = theme::to_raylib(ImVec4(theme::ROSE.x, theme::ROSE.y, theme::ROSE.z, 0.22f));
+    const Color edge = theme::to_raylib(theme::ROSE);
+    const Vector3 c{selection_.fx, selection_.fy, table_top_ + EDGE / 2};
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask();
+    DrawCube(c, EDGE, EDGE, EDGE, fill);
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
+    DrawCubeWires(c, EDGE, EDGE, EDGE, edge);
+    for (const auto & vc : cubes_) {
+      if (vc.index == selection_.cube) {
+        DrawLine3D(Vector3{vc.marker.position[0], vc.marker.position[1], table_top_ + 0.002f},
+          Vector3{c.x, c.y, table_top_ + 0.002f}, edge);
+      }
+    }
+  }
   // the place target: a ghost cube where the held one would go
   if (holding_ && selection_.has_target && selection_.stack_on < 0) {
     constexpr float EDGE = 0.03f;
@@ -1375,10 +1394,26 @@ std::string RobotView::click(State & state, Vector2 px)
   sel.message.clear();
   if (!holding) {
     if (hit_cube >= 0) {
+      if (hit_cube != sel.cube) {
+        sel.fast_target = false;
+      }
       sel.cube = hit_cube;
       snprintf(buf, sizeof(buf), "selected K%d", hit_cube);
+    } else if (hit_table && sel.fast && sel.cube >= 0) {
+      // fast move: where the selected cube goes
+      const std::string problem = reach_problem(state.reach, tx, ty, true);
+      if (!problem.empty()) {
+        sel.message = problem;
+        sel.message_at = now_s();
+        return "refused: " + problem;
+      }
+      sel.fast_target = true;
+      sel.fx = tx;
+      sel.fy = ty;
+      snprintf(buf, sizeof(buf), "fast target %.1f, %.1f cm", tx * 100.0f, ty * 100.0f);
     } else {
       sel.cube = -1;
+      sel.fast_target = false;
       snprintf(buf, sizeof(buf), "deselected");
     }
     return buf;
@@ -1442,7 +1477,7 @@ void RobotView::draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 
   }
   ImVec2 at;
   if (show && screen_of(anchor, origin, at)) {
-    const ImVec2 popup(300, holding(ui) && cube < 0 ? 104 : 76);   // for the clamping; the height fits itself
+    const ImVec2 popup(380, holding(ui) && cube < 0 ? 104 : 120);   // for the clamping; the height fits itself
     at = ImVec2(std::clamp(at.x + 24, origin.x + 4, origin.x + size.x - popup.x - 4),
       std::clamp(at.y + 12, origin.y + 36, origin.y + size.y - popup.y - 30));
     ImGui::SetCursorScreenPos(at);
@@ -1512,6 +1547,25 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       std::lock_guard<std::mutex> lock(state.mutex);
       state.selection.yaw_deg = yaw;
       state.selection.any_yaw = false;
+    } else if (cmd == "fast_on" || cmd == "fast_off") {   // the "fast move" checkbox
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.selection.fast = cmd == "fast_on";
+      state.selection.fast_target = false;
+    } else if (cmd == "fast") {
+      result = fast_move_selected(state, tasks) ? "fast move started" : "fast move not started";
+    } else if (cmd == "knock") {   // knock [dir] [top]
+      std::string dir, top;
+      in >> dir >> top;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        for (int k = 0; k < static_cast<int>(IM_ARRAYSIZE(TOPPLE_DIRS)); ++k) {
+          if (dir == TOPPLE_DIRS[k]) {
+            state.selection.topple_dir = k;
+          }
+        }
+        state.selection.topple_top_only = top == "top";
+      }
+      result = knock_over_selected(state, tasks) ? "knock over started" : "knock over not started";
     } else if (cmd == "look") {
       result = tasks.start_look() ? "look started" : "look not started";
     } else if (cmd == "stop") {

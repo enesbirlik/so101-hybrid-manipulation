@@ -75,8 +75,10 @@ def main():
                     help="the jaws back off this far toward the fixed jaw before rising off the placed cube")
     ap.add_argument("--release-deg", type=float, default=20.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
-    ap.add_argument("--preclose-deg", type=float, default=20.0,
-                    help="jaws close to this on the last part of the way down (20: ~40 mm, 5 mm each side of a 30 mm cube)")
+    ap.add_argument("--preclose-deg", type=float, default=0.0,
+                    help="jaws close to this on the last part of the way down (0 = off). 20 (~40 mm, 5 mm each side of a "
+                         "30 mm cube) saved ~0.3 s but, with the 5-9 mm position error of the untrimmed chain, landed a jaw on "
+                         "the cube's edge: grips caught across an edge in most runs (2026-12-11)")
     a = ap.parse_args()
     S = a.scale
     cube = a.cube if a.cube.startswith("cube_") else f"cube_{a.cube}"
@@ -100,18 +102,34 @@ def main():
     n = rclpy.create_node("so101_fast_pick")
     det, state, grip, node_state = {}, {}, {}, {}
 
-    def on_det(m):
+    raw = {}
+
+    def on_raw(m):
         for d in m.detections:
             if d.results and d.results[0].hypothesis.class_id == cube:
                 p = d.results[0].pose.pose
                 q = p.orientation
-                det.update(xy=np.array([p.position.x, p.position.y]), yaw=2 * math.atan2(q.z, q.w), t=time.time())
+                raw.update(xy=np.array([p.position.x, p.position.y]), yaw=2 * math.atan2(q.z, q.w), t=time.time())
+
+    def on_tracked(m):
+        """The detector's filtered track (what the pick node uses): a steadier yaw than one raw frame,
+        whose side-face markers gave grips caught across an edge (2026-12-11)."""
+        now = n.get_clock().now().nanoseconds * 1e-9
+        for d in m.detections:
+            if d.results and d.results[0].hypothesis.class_id == cube:
+                age = now - (d.header.stamp.sec + d.header.stamp.nanosec * 1e-9)
+                if age < 0.5:
+                    p = d.results[0].pose.pose
+                    q = p.orientation
+                    det.update(xy=np.array([p.position.x, p.position.y]), yaw=2 * math.atan2(q.z, q.w),
+                               t=time.time(), source="tracked")
 
     def on_js(m):
         if "gripper" in m.name:
             grip["deg"] = math.degrees(m.position[m.name.index("gripper")])
 
-    n.create_subscription(Detection3DArray, "/cubes/detections", on_det, 10)
+    n.create_subscription(Detection3DArray, "/cubes/tracked", on_tracked, 10)
+    n.create_subscription(Detection3DArray, "/cubes/detections", on_raw, 10)
     n.create_subscription(JointState, "/joint_states", on_js, 50)
     n.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state",
                           lambda m: state.update(names=list(m.joint_names), q=list(m.feedback.positions)), 10)
@@ -207,6 +225,8 @@ def main():
         t_end = time.time() + 3.0
         while ("t" not in det or time.time() - det["t"] > 0.3) and time.time() < t_end:
             time.sleep(0.02)
+        if "xy" not in det and "xy" in raw and time.time() - raw["t"] < 1.0:
+            det.update(raw, source="detections")
         if "xy" not in det:
             raise SystemExit(f"{cube} not seen from the LOOK pose")
         m = ArmModel()
@@ -224,6 +244,10 @@ def main():
         if c1 < 0.04 or c2 < 0.01:
             raise SystemExit(f"path too low (LOOK->hover {c1 * 100:.1f} cm, carry {c2 * 100:.1f} cm)")
         out["seen_cm"] = [round(float(v) * 100, 1) for v in det["xy"]]
+        out["yaw_deg"] = round(math.degrees(det["yaw"]), 1)
+        out["source"] = det.get("source")
+        if "yaw" in raw:
+            out["raw_yaw_deg"] = round(math.degrees(raw["yaw"]), 1)
         print(f"{cube} at ({out['seen_cm'][0]}, {out['seen_cm'][1]}) cm -> ({a.x}, {a.y}) cm", flush=True)
         tq.publish(Float64MultiArray(data=[a.torque]))
         log = []
@@ -238,7 +262,8 @@ def main():
         grip_to(a.open_deg, 0.25 * S)
         arm_goal([pick.hover.q] + down, [0.6 * S] + [0.6 * S + 0.3 * S * (k + 1) / nd for k in range(nd)])
         time.sleep(0.6 * S)
-        grip_to(max(a.preclose_deg, a.hold_deg), 0.25 * S)     # the jaws come in while the hand goes down
+        if a.preclose_deg > 0:
+            grip_to(max(a.preclose_deg, a.hold_deg), 0.25 * S)     # the jaws come in while the hand goes down
         time.sleep(0.25 * S)
         ok = arrive(pick.grasp.q, a.arrive_deg, 0.8)
         mark("at cube" if ok else "at cube (late)")

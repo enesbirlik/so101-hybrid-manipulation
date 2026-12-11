@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <vector>
 
+#include <ament_index_cpp/get_package_prefix.hpp>
 #include <imgui.h>
 
 #include "tasks.hpp"
@@ -194,6 +197,124 @@ bool stack_on_target(State & state, TaskRunner & tasks)
   return tasks.start_place(0.0, 0.0, NAN, ui.sel.stack_on);   // the lower cube sets the yaw
 }
 
+namespace
+{
+std::string manipulation_tool(const char * name)
+{
+  try {
+    return ament_index_cpp::get_package_prefix("so101_manipulation") + "/lib/so101_manipulation/" + name;
+  } catch (const std::exception &) {
+    return "";
+  }
+}
+
+// Why the helper scripts cannot run now (they move the arm next to the pick node), or nullptr.
+const char * script_blocked(const CubeUi & ui)
+{
+  if (ui.running) {
+    return "a task is running";
+  }
+  if (ui.limp) {
+    return "the torque is off";
+  }
+  if (ui.node_busy) {
+    return "the pick node is busy";
+  }
+  if (holding(ui)) {
+    return "a cube is held: place it first";
+  }
+  return nullptr;
+}
+
+std::string cm(float m)
+{
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%.1f", m * 100.0f);
+  return buf;
+}
+
+// FAST MOVE and KNOCK OVER for the selected cube (nothing held)
+void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
+{
+  const char * why = script_blocked(ui);
+  char label[64];
+  ImGui::Spacing();
+  CubeSelection sel = ui.sel;
+  bool changed = ImGui::Checkbox("fast move", &sel.fast);
+  tooltip("so101_fast_pick: the cube to a table point in about 3 s, in one motion.\n"
+    "No close-up, no hover trim, no contact watch, no clutter check: a clear table only.\n"
+    "Tick, then click the table where the cube should go.");
+  if (sel.fast) {
+    ImGui::SameLine();
+    if (!sel.fast_target) {
+      ImGui::TextColored(theme::DIM, "click the table: target");
+    } else {
+      snprintf(label, sizeof(label), "FAST K%d -> %s, %s", sel.cube, cm(sel.fx).c_str(), cm(sel.fy).c_str());
+      push_button_colour(theme::ROSE);
+      ImGui::BeginDisabled(why != nullptr);
+      if (ImGui::Button(label, ImVec2(0, 0))) {
+        fast_move_selected(state, tasks);
+      }
+      ImGui::EndDisabled();
+      ImGui::PopStyleColor(4);
+      tooltip(why ? why : "LOOK, then pick and place in one ~3 s chain; a skewed grip is put back and retried");
+    }
+  }
+  // knock over
+  push_button_colour(theme::AMBER);
+  ImGui::BeginDisabled(why != nullptr);
+  if (ImGui::Button("KNOCK OVER", ImVec2(118, 0))) {
+    knock_over_selected(state, tasks);
+  }
+  ImGui::EndDisabled();
+  ImGui::PopStyleColor(4);
+  tooltip(why ? why : "so101_topple: sweep the closed jaws through the stack that holds this cube, every level\n"
+    "from the top down, and again for what still stands. 'top only' on a single cube nudges it\n"
+    "out of a cluster. mid = sideways toward the middle of the table (cubes stay in reach)");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(70);
+  changed |= ImGui::Combo("##dir", &sel.topple_dir, TOPPLE_DIRS, IM_ARRAYSIZE(TOPPLE_DIRS));
+  ImGui::SameLine();
+  changed |= ImGui::Checkbox("top only", &sel.topple_top_only);
+  if (changed) {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.selection.fast = sel.fast;
+    if (!sel.fast) {
+      state.selection.fast_target = false;
+    }
+    state.selection.topple_dir = sel.topple_dir;
+    state.selection.topple_top_only = sel.topple_top_only;
+  }
+}
+}  // namespace
+
+bool fast_move_selected(State & state, TaskRunner & tasks)
+{
+  const CubeUi ui = cube_ui(state, tasks);
+  const std::string tool = manipulation_tool("so101_fast_pick");
+  if (ui.sel.cube < 0 || !ui.sel.fast || !ui.sel.fast_target || script_blocked(ui) || tool.empty()) {
+    return false;
+  }
+  return tasks.start_process("FAST K" + std::to_string(ui.sel.cube),
+    {tool, std::to_string(ui.sel.cube), cm(ui.sel.fx), cm(ui.sel.fy)});
+}
+
+bool knock_over_selected(State & state, TaskRunner & tasks)
+{
+  const CubeUi ui = cube_ui(state, tasks);
+  const std::string tool = manipulation_tool("so101_topple");
+  if (ui.sel.cube < 0 || script_blocked(ui) || tool.empty()) {
+    return false;
+  }
+  const int d = std::clamp(ui.sel.topple_dir, 0, static_cast<int>(IM_ARRAYSIZE(TOPPLE_DIRS)) - 1);
+  std::vector<std::string> argv{tool, std::to_string(ui.sel.cube), "--dir", TOPPLE_DIRS[d]};
+  if (ui.sel.topple_top_only) {
+    argv.insert(argv.end(), {"--levels", "top"});
+  }
+  return tasks.start_process(std::string(ui.sel.topple_top_only ? "NUDGE K" : "KNOCK OVER K") +
+    std::to_string(ui.sel.cube), argv);
+}
+
 void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, const char * id)
 {
   ImGui::PushID(id);
@@ -217,13 +338,14 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
     if (ui.selected_seen && !reach_problem(ui.reach, ui.selected_x, ui.selected_y).empty()) {
       ImGui::TextColored(theme::AMBER, "outside the reach band: the pick may fail");
     }
+    draw_helper_commands(state, tasks, ui);
     ImGui::PopID();
     return;
   }
 
   const char * why = blocked(ui, ui.place_online, "/place_cube");
   if (ui.sel.stack_on >= 0) {
-    snprintf(label, sizeof(label), "STACK ON K%d (untested)", ui.sel.stack_on);
+    snprintf(label, sizeof(label), "STACK ON K%d", ui.sel.stack_on);
     push_button_colour(theme::AMBER);
     ImGui::BeginDisabled(why != nullptr);
     if (ImGui::Button(label, ImVec2(260, 34))) {
@@ -231,8 +353,8 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
     }
     ImGui::EndDisabled();
     ImGui::PopStyleColor(4);
-    tooltip(why ? why : "put the held cube on top of this one (/place_cube on_cube_id).\n"
-      "UNTESTED: stacking has not run on the real arm yet");
+    tooltip(why ? why : "put the held cube on top of this one (/place_cube on_cube_id); the hand leaves the\n"
+      "third level with the jaws wide open and a small lean (3-level towers built on the real arm)");
   } else if (ui.sel.has_target) {
     snprintf(label, sizeof(label), "PLACE HERE (%.1f, %.1f) cm", ui.sel.x * 100.0f, ui.sel.y * 100.0f);
     push_button_colour(theme::OK);
