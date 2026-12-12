@@ -23,6 +23,9 @@ def generate_launch_description():
         DeclareLaunchArgument("scale", default_value="0.5", description="published image size relative to 1280x720"),
         DeclareLaunchArgument("fps", default_value="15.0",
                               description="publish rate; the camera delivers 30 fps in good light, ~25 in dim light"),
+        DeclareLaunchArgument("camera", default_value="true",
+                              description="start the camera node; false when another source publishes the images "
+                                          "(the MuJoCo world, so101_sim/so101_sim/world_node.py)"),
         DeclareLaunchArgument("cubes", default_value="false",
                               description="cube detector: false, true/aruco (paper ArUco cubes), tags (wooden cubes with ArUco stickers, "
                                           "config/cubes_wood_tags.yaml) or wood (plain wooden cubes, marker-less); "
@@ -30,6 +33,7 @@ def generate_launch_description():
         Node(
             package="so101_perception",
             executable="wrist_camera_node.py",
+            condition=IfCondition(LaunchConfiguration("camera")),
             parameters=[{
                 "calibration_file": os.path.join(config, "wrist_camera_fisheye.yaml"),
                 "scale": ParameterValue(LaunchConfiguration("scale"), value_type=float),

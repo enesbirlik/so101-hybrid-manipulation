@@ -6,11 +6,20 @@
 // Hardware <param>s: servo_model_file (YAML, default share/so101_hardware/config/servo_model.yaml),
 // calibration_file (as the real plugin), initial_positions_deg (space-separated, joint order), plus the
 // real plugin's friction_* params. Joint params as the real plugin.
+//
+// Contact: a simulator that sees a joint held back by contact (the jaws on a cube, the hand on the table)
+// publishes it on `blocked_topic` (sensor_msgs/JointState, default /sim/blocked: name, the position where
+// it is stopped, effort = the side the obstacle is on: +1 = it cannot go lower, -1 = higher). A joint that
+// has moved into the obstacle is put back at that position, as the real servo stalls on it and reports
+// the stall position (the pick checks the grip from it); moving away is free. Messages older than 0.2 s
+// are ignored.
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -19,6 +28,7 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/joint_state.hpp"
 #include "so101_hardware/friction_offset.hpp"
 #include "so101_hardware/servo_model.hpp"
 #include "yaml-cpp/yaml.h"
@@ -130,7 +140,21 @@ public:
     friction_v_on_ = std::stod(hw_param(info, "friction_v_on", "0.003"));
     torque_gpio_ = std::any_of(info.gpios.begin(), info.gpios.end(), [](const auto & g) {return g.name == "torque";});
     heartbeat_gpio_ = std::any_of(info.gpios.begin(), info.gpios.end(), [](const auto & g) {return g.name == "gains";});
-    RCLCPP_INFO(LOGGER, "simulated ST3215 servos (%s), friction offset %.2f", model_file.c_str(), friction_fraction_);
+    if (auto node = get_node()) {
+      clock_ = node->get_clock();
+      blocked_sub_ = node->create_subscription<sensor_msgs::msg::JointState>(
+        hw_param(info, "blocked_topic", "/sim/blocked"), 10,
+        [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
+          const double now = clock_->now().seconds();
+          std::lock_guard<std::mutex> lock(blocked_mutex_);
+          for (size_t k = 0; k < msg->name.size() && k < msg->position.size(); ++k) {
+            const double side = k < msg->effort.size() ? msg->effort[k] : 0.0;
+            if (side != 0.0) {blocked_[msg->name[k]] = {msg->position[k], side, now};}
+          }
+        });
+    }
+    RCLCPP_INFO(LOGGER, "simulated ST3215 servos (%s), friction offset %.2f%s", model_file.c_str(), friction_fraction_,
+                blocked_sub_ ? ", contact from /sim/blocked" : "");
     return CallbackReturn::SUCCESS;
   }
 
@@ -198,6 +222,16 @@ public:
         return 0.0;
       };
     const double lift = value_of("shoulder_lift"), elbow = value_of("elbow_flex"), wrist = value_of("wrist_flex");
+    std::unordered_map<std::string, Blocked> blocked;
+    if (clock_) {
+      std::unique_lock<std::mutex> lock(blocked_mutex_, std::try_to_lock);   // never wait in the control loop
+      if (lock.owns_lock()) {
+        const double now = clock_->now().seconds();
+        for (const auto & [name, b] : blocked_) {
+          if (now - b.stamp < 0.2) {blocked.emplace(name, b);}
+        }
+      }
+    }
     for (size_t i = 0; i < joints_.size(); ++i) {
       auto & s = joints_[i];
       const double arm = gravity_arm_cm(s.arm, lift, elbow, wrist);
@@ -215,6 +249,10 @@ public:
       ServoModelParams p = s.p;
       if (s.p_applied > 0.0 && s.p_default > 0.0) {p.kp *= s.p_applied / s.p_default;}
       s.servo.step(p, s.goal, arm, dt);
+      if (const auto b = blocked.find(s.name); b != blocked.end()) {
+        const double w = b->second.position;
+        if ((s.servo.true_position() - w) * b->second.side < 0.0) {s.servo.block_at(w);}   // moved into it
+      }
     }
     return return_type::OK;
   }
@@ -236,6 +274,14 @@ private:
   std::vector<Joint> joints_;
   double friction_fraction_ = 0.0, friction_rate_ = 0.0, friction_v_on_ = 0.003;
   bool torque_gpio_ = false, heartbeat_gpio_ = false, torque_on_ = true;
+  struct Blocked
+  {
+    double position = 0.0, side = 0.0, stamp = 0.0;
+  };
+  std::mutex blocked_mutex_;
+  std::unordered_map<std::string, Blocked> blocked_;
+  rclcpp::Clock::SharedPtr clock_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr blocked_sub_;
 };
 
 }  // namespace so101_hardware

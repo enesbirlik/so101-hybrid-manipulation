@@ -56,9 +56,10 @@ def main():
     ap.add_argument("--cycles", type=int, default=12)
     ap.add_argument("--start", type=int, default=0, help="index of the first target in the loop")
     ap.add_argument("--fast-args", default="", help="extra arguments for so101_fast_pick")
+    ap.add_argument("--out-dir", default=OUT_DIR, help="where the runs go (e.g. ~/so101_data/bench_sim for the MuJoCo world)")
     a = ap.parse_args()
     if a.mode == "summary":
-        summarize(glob.glob(os.path.join(OUT_DIR, "*.jsonl")))
+        summarize(glob.glob(os.path.join(os.path.expanduser(a.out_dir), "*.jsonl")))
         return
     if not a.cube:
         ap.error("cube is needed")
@@ -116,8 +117,9 @@ def main():
 
     if a.mode == "normal" and not (pick_c.wait_for_server(5.0) and place_c.wait_for_server(5.0)):
         sys.exit("pick/place action servers not available (ros2 launch so101_manipulation pick_place.launch.py)")
-    os.makedirs(OUT_DIR, exist_ok=True)
-    path = os.path.join(OUT_DIR, f"{a.mode}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
+    out_dir = os.path.expanduser(a.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"{a.mode}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
     fails = 0
     try:
         for k in range(a.cycles):
