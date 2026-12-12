@@ -129,7 +129,7 @@ ros2 launch so101_description display.launch.py
 - [Day 10 — A fuzzy gain scheduler: less lag, the same shake](docs/devlog/2026-12-09-day-10.md) (2026-12-09)
 - [Day 11 — The shake is friction, so the planner works around it](docs/devlog/2026-12-10-day-11.md) (2026-12-10)
 - [Day 12 — A 4-second pick, a knock-over tool, and a dashboard that runs them](docs/devlog/2026-12-11-day-12.md) (2026-12-11)
-- [Day 13 — A second look before going down, and the camera disagrees with the arm by a centimetre](docs/devlog/2026-12-12-day-13.md) (2026-12-12)
+- [Day 13 — A second look, a release that dragged the cube, and the first benchmark](docs/devlog/2026-12-12-day-13.md) (2026-12-12)
 
 New entries follow [`docs/devlog/template.md`](docs/devlog/template.md). Videos are linked from the entries, not stored in the repo.
 
