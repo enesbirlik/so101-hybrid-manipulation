@@ -1,0 +1,8 @@
+# MuJoCo venv for so101_sim (python -m venv ~/.venvs/mujoco); ROS is used from the sourced workspace
+mujoco>=4.1
+numpy
+scipy
+pyyaml
+opencv-contrib-python-headless
+coacd
+trimesh

@@ -38,6 +38,14 @@ public:
     reads_.assign(std::max(0, delay) + 1, std::round(x / TICK) * TICK);   // the first readings are the start pose
   }
 
+  // Something the joint pushes against (a cube in the jaws, the table) stops it at x: it stays there,
+  // stuck, until the goal moves away from the obstacle. The readings already in flight are kept.
+  void block_at(double x)
+  {
+    x_ = x;
+    moving_ = false;
+  }
+
   // Advance by dt toward the goal `goal_rad` with gravity moment arm `arm_cm`; `sub` internal steps.
   void step(const ServoModelParams & p, double goal_rad, double arm_cm, double dt, int sub = 10)
   {

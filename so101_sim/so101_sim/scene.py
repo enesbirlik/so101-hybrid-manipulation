@@ -1,0 +1,275 @@
+"""MuJoCo scene of the SO-101 on its table: the arm from the running URDF, ArUco cubes, the wrist camera.
+
+The arm is built from the same URDF the ROS stack uses (so101.urdf.xacro with the fitted kinematics),
+so a joint configuration puts the hand in MuJoCo exactly where the planner and the camera model expect
+it. On top of the URDF:
+
+- Collision: the jaw meshes are convex-decomposed (make_collision.py; one convex hull per jaw fills the
+  gap between them and pushes a cube out). The robot does not collide with itself (contype 2,
+  conaffinity 1): only cubes (contype 1, conaffinity 3) collide with the robot, the table and each other.
+- Actuators: a stiff position actuator per joint that tracks a target. The servo dynamics (stick-slip,
+  sag, delay) are NOT here: in the ROS bridge they come with /joint_states from the SO101SimServo
+  plugin, offline from so101_hardware/scripts/servo_model.py. The gripper actuator is force-limited, so
+  the jaws stall on a cube instead of crushing it.
+- Cubes: free bodies with a DICT_4X4_50 marker on every face, cube k carries ids 6k..6k+5 on its printed
+  colour (as the paper cubes, so101_perception/config/cubes.yaml).
+- Wrist camera: a pinhole camera at the hand-eye pose (wrist_camera_hand_eye.yaml); camera.py turns its
+  render into the fisheye image the real camera delivers.
+"""
+
+from __future__ import annotations
+
+import glob
+import math
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import mujoco
+import numpy as np
+
+ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
+JOINTS = ARM + ["gripper"]
+CACHE = Path(os.environ.get("SO101_SIM_CACHE", Path.home() / "so101_data" / "sim"))
+
+# printed colour of paper cube k (cube_detector_node.CUBE_COLOURS)
+CUBE_COLOURS = [(0.96, 0.55, 0.55), (0.45, 0.70, 0.95), (0.50, 0.85, 0.50),
+                (0.98, 0.75, 0.40), (0.70, 0.55, 0.95), (0.95, 0.50, 0.80)]
+FACES_PER_CUBE = 6
+CAMERA_BODIES = ("wrist_camera_link", "wrist_camera_mount_link")
+HIDDEN_FROM_CAMERA = 5   # geom group the wrist camera does not render
+COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
+MARKER_DICT = cv2.aruco.DICT_4X4_50
+
+
+@dataclass
+class Cube:
+    k: int                    # cube number: marker ids 6k .. 6k+5
+    x: float                  # centre in base_link [m]
+    y: float
+    yaw: float = 0.0          # rad
+    edge: float = 0.030       # m
+    marker: float = 0.022     # side of the black square, m
+    mass: float = 0.008       # kg (folded paper)
+    z: float | None = None    # centre height; None = resting on the table
+
+    @property
+    def name(self):
+        return f"cube_{self.k}"
+
+
+@dataclass
+class Actuation:
+    arm_kp: float = 300.0       # Nm/rad: tracking is the servo model's job, MuJoCo only follows
+    arm_force: float = 20.0     # Nm
+    grip_kp: float = 20.0
+    grip_force: float = 0.6     # Nm: stalls on a cube instead of crushing it
+    armature: float = 0.01      # kg m^2, keeps the light links stable at the 2 ms step
+    damping: float = 0.1        # Nm s/rad
+
+
+def resolve_packages(urdf: str, share_of=None) -> str:
+    """package://pkg/... -> absolute paths (ament index, or $SO101_DESCRIPTION_DIR for so101_description)."""
+    def share(pkg):
+        if share_of is not None:
+            return share_of(pkg)
+        if pkg == "so101_description" and os.environ.get("SO101_DESCRIPTION_DIR"):
+            return os.environ["SO101_DESCRIPTION_DIR"]
+        from ament_index_python.packages import get_package_share_directory
+        return get_package_share_directory(pkg)
+    return re.sub(r"package://([^/]+)", lambda m: share(m.group(1)), urdf)
+
+
+def _with_compiler(urdf: str) -> str:
+    """Keep fixed links as bodies (the camera sits on gripper_link, the tip frame is needed)."""
+    tag = '<mujoco><compiler fusestatic="false" discardvisual="false" balanceinertia="true"/></mujoco>'
+    return re.sub(r"(<robot[^>]*>)", r"\1" + tag, urdf, count=1)
+
+
+def face_texture(k: int, size: int = 256, edge: float = 0.030, marker: float = 0.022) -> np.ndarray:
+    """One RGB image holding the 6 faces of cube k in MuJoCo's cube-texture grid (3 rows x 4 columns,
+    layout ".U..LFRB.D..")."""
+    dictionary = cv2.aruco.getPredefinedDictionary(MARKER_DICT)
+    bg = np.array(CUBE_COLOURS[k % len(CUBE_COLOURS)]) * 255
+    grid = np.zeros((3 * size, 4 * size, 3), np.uint8)
+    cells = [(0, 1), (1, 0), (1, 1), (1, 2), (1, 3), (2, 1)]        # U L F R B D
+    side = int(round(size * marker / edge))
+    off = (size - side) // 2
+    for j, (r, c) in enumerate(cells):
+        face = np.empty((size, size, 3), np.uint8)
+        face[:] = bg
+        m = cv2.aruco.generateImageMarker(dictionary, FACES_PER_CUBE * k + j, side, borderBits=1)
+        face[off:off + side, off:off + side] = m[:, :, None]
+        grid[r * size:(r + 1) * size, c * size:(c + 1) * size] = face
+    return grid
+
+
+def collision_parts(stem: str, cache: Path = CACHE) -> list[str]:
+    return sorted(glob.glob(str(cache / "collision" / f"{stem}_*.stl")))
+
+
+def _split_jaws(spec: mujoco.MjSpec, cache: Path) -> list[str]:
+    """Replace the collision geom of every mesh that has convex parts in the cache by those parts."""
+    split = []
+    for g in list(spec.geoms):
+        if g.type != mujoco.mjtGeom.mjGEOM_MESH or not g.contype:
+            continue
+        mesh = spec.mesh(g.meshname)
+        stem = Path(mesh.file).stem
+        parts = collision_parts(stem, cache)
+        if not parts:
+            continue
+        g.contype = g.conaffinity = 0
+        g.group = COLLISION_GROUP
+        for p in parts:
+            ms = spec.add_mesh()
+            ms.name = Path(p).stem
+            ms.file = p
+            ms.scale = mesh.scale
+            g.parent.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=ms.name, pos=g.pos, quat=g.quat,
+                              group=COLLISION_GROUP)
+        split.append(stem)
+    return split
+
+
+def _quat_of(R) -> np.ndarray:
+    q = np.zeros(4)
+    mujoco.mju_mat2Quat(q, np.asarray(R, float).ravel())
+    return q
+
+
+def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, act: Actuation = Actuation(),
+          camera_fovy_deg: float = 90.0, cache: Path = CACHE, timestep: float = 0.002):
+    """-> (MjModel, info). `urdf`: robot description with absolute mesh paths (resolve_packages).
+    `hand_eye`: wrist_camera_hand_eye.yaml (gripper_link -> OpenCV optical frame)."""
+    spec = mujoco.MjSpec.from_string(_with_compiler(urdf))
+    spec.option.timestep = timestep
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.visual.global_.offwidth = 1920
+    spec.visual.global_.offheight = 1080
+    split = _split_jaws(spec, cache)
+
+    for g in spec.geoms:
+        if g.contype:
+            g.contype, g.conaffinity = 2, 1          # robot + table: hit cubes, not themselves
+            if g.type == mujoco.mjtGeom.mjGEOM_MESH:
+                g.group = COLLISION_GROUP            # the visual mesh draws it
+        if g.parent.name in CAMERA_BODIES:
+            g.group = HIDDEN_FROM_CAMERA             # the real lens does not see its own housing
+
+    for n in JOINTS:
+        j = spec.joint(n)
+        j.armature = act.armature
+        j.damping = [act.damping, 0, 0]
+        a = spec.add_actuator()
+        a.name, a.target, a.trntype = n, n, mujoco.mjtTrn.mjTRN_JOINT
+        kp, f = (act.grip_kp, act.grip_force) if n == "gripper" else (act.arm_kp, act.arm_force)
+        a.gainprm[0] = kp
+        a.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+        a.biasprm[1], a.biasprm[2] = -kp, -2.0 * math.sqrt(kp * act.armature)   # critically damped
+        a.forcelimited = True
+        a.forcerange = [-f, f]
+
+    # light and a floor-coloured backdrop for the camera
+    spec.worldbody.add_light(pos=[0.2, 0.0, 1.2], dir=[0, 0, -1], diffuse=[0.8, 0.8, 0.8])
+    spec.worldbody.add_light(pos=[-0.3, 0.4, 0.8], dir=[0.5, -0.5, -1], diffuse=[0.3, 0.3, 0.3])
+
+    os.makedirs(cache / "textures", exist_ok=True)
+    for c in cubes:
+        png = cache / "textures" / f"cube_{c.k}.png"
+        if not png.exists():
+            cv2.imwrite(str(png), cv2.cvtColor(face_texture(c.k, edge=c.edge, marker=c.marker), cv2.COLOR_RGB2BGR))
+        tex = spec.add_texture(name=f"tex_{c.name}", type=mujoco.mjtTexture.mjTEXTURE_CUBE, file=str(png),
+                               gridsize=[3, 4], gridlayout=".U..LFRB.D..")
+        mat = spec.add_material(name=f"mat_{c.name}")
+        texs = list(mat.textures)
+        texs[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tex.name
+        mat.textures = texs
+        z = table_z + c.edge / 2 if c.z is None else c.z
+        b = spec.worldbody.add_body(name=c.name, pos=[c.x, c.y, z], quat=[math.cos(c.yaw / 2), 0, 0, math.sin(c.yaw / 2)])
+        b.add_freejoint(name=c.name)
+        g = b.add_geom(name=c.name, type=mujoco.mjtGeom.mjGEOM_BOX, size=[c.edge / 2] * 3, mass=c.mass, material=mat.name)
+        g.contype, g.conaffinity, g.condim = 1, 3, 4
+        g.friction = [1.0, 0.01, 0.001]
+        g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in
+
+    # wrist camera: OpenCV optical frame (x right, y down, z forward) -> MuJoCo camera (x right, y up, looks -z)
+    t, r = hand_eye["translation"], hand_eye["rotation"]
+    R_opt = np.zeros(9)
+    mujoco.mju_quat2Mat(R_opt, np.array([r["w"], r["x"], r["y"], r["z"]]))
+    R_cam = R_opt.reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+    hand = spec.body(hand_eye.get("parent_frame", "gripper_link"))
+    hand.add_camera(name="wrist", pos=[t["x"], t["y"], t["z"]], quat=_quat_of(R_cam), fovy=camera_fovy_deg)
+
+    model = spec.compile()
+    info = {"split_collision": split, "cubes": [c.name for c in cubes], "table_z": table_z}
+    return model, info
+
+
+class Sim:
+    """Model + data + helpers: set joint targets, step, read cube poses."""
+
+    def __init__(self, model: mujoco.MjModel):
+        self.m = model
+        self.d = mujoco.MjData(model)
+        self.qadr = {n: model.joint(n).qposadr[0] for n in JOINTS}
+        self.act = {n: model.actuator(n).id for n in JOINTS}
+
+    def set_joints(self, q: dict, targets_too: bool = True):
+        """Teleport the arm (reset) and optionally aim the actuators there."""
+        for n, v in q.items():
+            if n in self.qadr:
+                self.d.qpos[self.qadr[n]] = v
+                if targets_too:
+                    self.d.ctrl[self.act[n]] = v
+        mujoco.mj_forward(self.m, self.d)
+
+    def command(self, q: dict):
+        for n, v in q.items():
+            if n in self.act:
+                self.d.ctrl[self.act[n]] = v
+
+    def joints(self) -> dict:
+        return {n: float(self.d.qpos[a]) for n, a in self.qadr.items()}
+
+    def step(self, seconds: float):
+        for _ in range(max(1, int(round(seconds / self.m.opt.timestep)))):
+            mujoco.mj_step(self.m, self.d)
+
+    def cube_pose(self, name: str):
+        """(xyz, yaw about z, tilt from upright [rad]) of a cube in base_link (= the MuJoCo world)."""
+        b = self.d.body(name)
+        R = b.xmat.reshape(3, 3)
+        # an upright cube: one of its axes is vertical; yaw of the other, folded to [-45, 45) deg
+        up = int(np.argmax(np.abs(R[2])))
+        tilt = math.acos(min(1.0, abs(R[2, up])))
+        side = R[:, (up + 1) % 3]
+        yaw = (math.atan2(side[1], side[0]) + math.pi / 4) % (math.pi / 2) - math.pi / 4
+        return b.xpos.copy(), yaw, tilt
+
+    def contacts_with(self, body: str) -> list[str]:
+        out = []
+        bid = self.m.body(body).id
+        for c in self.d.contact[:self.d.ncon]:
+            b1, b2 = self.m.geom_bodyid[c.geom1], self.m.geom_bodyid[c.geom2]
+            if bid in (b1, b2):
+                out.append(self.m.body(b2 if b1 == bid else b1).name)
+        return out
+
+
+def urdf_from_xacro(xacro_file: str | None = None, **args) -> str:
+    """The robot description as the bringup builds it (needs a sourced ROS environment for xacro)."""
+    import subprocess
+    if xacro_file is None:
+        from ament_index_python.packages import get_package_share_directory
+        xacro_file = os.path.join(get_package_share_directory("so101_description"), "urdf", "so101.urdf.xacro")
+    cmd = ["xacro", xacro_file] + [f"{k}:={v}" for k, v in args.items()]
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def optical_pose(model: mujoco.MjModel, data: mujoco.MjData, name: str = "wrist"):
+    """(R_wc, t_wc) of the OpenCV optical frame of camera `name` in the world (= base_link)."""
+    cam = data.camera(name)
+    return cam.xmat.reshape(3, 3) @ np.diag([1.0, -1.0, -1.0]), cam.xpos.copy()
