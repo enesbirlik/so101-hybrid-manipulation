@@ -43,9 +43,11 @@ HIDDEN_FROM_CAMERA = 5   # geom group the wrist camera does not render
 # fixed overhead camera (eye, look-at point in base_link, m): a stand-in for the planned top camera,
 # in front of the arm, looking back and down at the workspace (base at the top of the image)
 TOP_CAMERA = ((0.58, -0.04, 0.42), (0.20, -0.04, 0.0))
-# PLA / paper sliding friction. MuJoCo takes the larger of two geoms' values; at its default of 1 the
-# opening moving jaw dragged a released cube ~3 cm along (3 of 32 sim demos, 2026-12-12)
-JAW_FRICTION = 0.5
+# Jaw/cube friction. It sets where the squeezed cube settles and with it the stall angle: 1.0 -> 12.3 deg,
+# 0.7 -> 13.3, 0.5 -> 13.8, against 11.6-12.9 measured on the arm (and gripper_offset_deg is fitted at 1.0).
+# 0.5 also moved sim placements +7 mm (bench 9 mm median vs 2.9 at 1.0, arm 4.4-5.4). At 1.0 the opening
+# jaw sometimes drags a released cube ~3 cm (3 of 32 demos); the recorder's error check drops those.
+JAW_FRICTION = 1.0
 COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
 MARKER_DICT = cv2.aruco.DICT_4X4_50
 
