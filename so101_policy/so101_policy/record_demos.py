@@ -18,6 +18,10 @@ successful when the chain reported OK and the placed cube was seen within --max-
 scripts/to_lerobot.py (LeRobot venv) turns a session into a LeRobot dataset.
 
 Stops after 3 failed episodes in a row.
+
+In the MuJoCo world (so101_sim): --cameras "wrist,top=/top_camera/image_raw" adds the overhead view, and
+--before-episode /so101_sim_world/randomize changes light, table and camera placement before every episode
+(its answer goes into meta.json as `scene`).
 """
 
 import argparse
@@ -36,6 +40,28 @@ RAW_ROOT = os.path.expanduser("~/so101_data/demos/raw")
 FAST_LOG = os.path.expanduser("~/so101_data/fast_pick/log.jsonl")
 
 
+def call_trigger(node, name, timeout=5.0):
+    """Call a std_srvs/Trigger service (the executor spins in its own thread) -> its message, or None."""
+    from std_srvs.srv import Trigger
+    cli = node.create_client(Trigger, name)
+    try:
+        if not cli.wait_for_service(timeout_sec=timeout):
+            return None
+        fut = cli.call_async(Trigger.Request())
+        t0 = time.monotonic()
+        while not fut.done() and time.monotonic() - t0 < timeout:
+            time.sleep(0.01)
+        if not fut.done() or not fut.result().success:
+            return None
+        msg = fut.result().message
+        try:
+            return json.loads(msg)
+        except ValueError:
+            return msg
+    finally:
+        node.destroy_client(cli)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cube", help="cube number or cube_<k>")
@@ -49,6 +75,8 @@ def main():
                     help="language instruction stored with every episode")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--session", default=None, help="raw session folder name (default: timestamp)")
+    ap.add_argument("--before-episode", default="", help="std_srvs/Trigger service called before every episode "
+                    "(e.g. /so101_sim_world/randomize); its message is stored in meta.json")
     a = ap.parse_args()
     cube = a.cube if a.cube.startswith("cube_") else f"cube_{a.cube}"
     cams = {}
@@ -191,6 +219,12 @@ def main():
             target = sample_target(rng, here, others)
             if target is None:
                 raise SystemExit("no free target in the place band")
+            scene_info = None
+            if a.before_episode:
+                scene_info = call_trigger(n, a.before_episode)
+                if scene_info is None:
+                    raise SystemExit(f"{a.before_episode} did not answer")
+                time.sleep(0.3)      # a frame of the new scene reaches the camera topics
             ep_dir = os.path.join(sess_dir, f"ep_{ep:04d}")
             rec = Recorder(ep_dir)
             cmd = [fast, cube, str(target[0]), str(target[1]), "--scale", str(a.scale)]
@@ -226,6 +260,8 @@ def main():
                         duration_s=round(rec.rows[-1][0], 2), placed_seen_cm=placed,
                         err_mm=None if err is None else round(err, 1), task=a.task,
                         max_image_age_s=round(float(np.max([r[3] for r in rec.rows])), 3))
+            if scene_info is not None:
+                meta["scene"] = scene_info
             with open(os.path.join(ep_dir, "meta.json"), "w") as f:
                 json.dump(meta, f, indent=1)
             prev_place = (tuple(placed) if placed else tuple(target)) if ok else None
