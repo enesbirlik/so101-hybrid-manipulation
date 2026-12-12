@@ -19,7 +19,8 @@ scripts/to_lerobot.py (LeRobot venv) turns a session into a LeRobot dataset.
 
 Stops after 3 failed episodes in a row.
 
-In the MuJoCo world (so101_sim): --cameras "wrist,top=/top_camera/image_raw" adds the overhead view, and
+In the MuJoCo world (so101_sim), with SO101_FAST_PICK_DIR=~/so101_data/fast_pick_sim so the arm's chain log
+stays clean, and --fast-args=--no-bias (the saved bias is the real arm's): --cameras "wrist,top=/top_camera/image_raw" adds the overhead view, and
 --before-episode /so101_sim_world/randomize changes light, table and camera placement before every episode
 (its answer goes into meta.json as `scene`).
 """
@@ -37,7 +38,7 @@ import numpy as np
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 CAMERA_TOPICS = {"wrist": "/wrist_camera/image_raw"}
 RAW_ROOT = os.path.expanduser("~/so101_data/demos/raw")
-FAST_LOG = os.path.expanduser("~/so101_data/fast_pick/log.jsonl")
+FAST_LOG = os.path.join(os.path.expanduser(os.environ.get("SO101_FAST_PICK_DIR", "~/so101_data/fast_pick")), "log.jsonl")
 
 
 def call_trigger(node, name, timeout=5.0):
@@ -75,6 +76,9 @@ def main():
                     help="language instruction stored with every episode")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--session", default=None, help="raw session folder name (default: timestamp)")
+    ap.add_argument("--fast-args", default="", help="extra arguments for so101_fast_pick (sim: --no-bias)")
+    ap.add_argument("--on-lost", default="", help="std_srvs/Trigger service called when the cube is lost "
+                    "(sim: /so101_sim_world/reset puts it back), instead of counting a failure")
     ap.add_argument("--before-episode", default="", help="std_srvs/Trigger service called before every episode "
                     "(e.g. /so101_sim_world/randomize); its message is stored in meta.json")
     a = ap.parse_args()
@@ -208,6 +212,11 @@ def main():
             with lock:
                 cubes = dict(latest["cubes"])
             if cube not in cubes:
+                if a.on_lost and call_trigger(n, a.on_lost) is not None:
+                    print(f"{cube} lost: {a.on_lost} called", flush=True)
+                    prev_place = None
+                    time.sleep(2.0)
+                    continue
                 print(f"{cube} not tracked: is it on the table?", flush=True)
                 fails += 1
                 time.sleep(1.0)
@@ -227,7 +236,7 @@ def main():
                 time.sleep(0.3)      # a frame of the new scene reaches the camera topics
             ep_dir = os.path.join(sess_dir, f"ep_{ep:04d}")
             rec = Recorder(ep_dir)
-            cmd = [fast, cube, str(target[0]), str(target[1]), "--scale", str(a.scale)]
+            cmd = [fast, cube, str(target[0]), str(target[1]), "--scale", str(a.scale)] + a.fast_args.split()
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             lines = []
             for line in p.stdout:
@@ -240,7 +249,12 @@ def main():
             last = lines[-1] if lines else ""
             if not rec.rows:
                 print(f"ep {ep}: not started ({last[-120:]})", flush=True)
-                fails += 1
+                if a.on_lost and "not seen" in last and call_trigger(n, a.on_lost) is not None:
+                    print(f"{cube} lost: {a.on_lost} called", flush=True)
+                    prev_place = None
+                    time.sleep(2.0)
+                else:
+                    fails += 1
                 if os.path.isdir(ep_dir):
                     import shutil
                     shutil.rmtree(ep_dir)

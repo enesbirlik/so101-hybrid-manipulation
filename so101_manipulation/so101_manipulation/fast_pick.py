@@ -507,7 +507,7 @@ def main():
             print(("OK" if out["ok"] else "MISS") + " | " +
                   " | ".join(f"{k} {v:.2f}s" for k, v in out.get("steps", [])) +
                   (f" | {out['why']}" if "why" in out else ""), flush=True)
-            d = os.path.expanduser("~/so101_data/fast_pick")
+            d = os.path.expanduser(os.environ.get("SO101_FAST_PICK_DIR", "~/so101_data/fast_pick"))   # sim runs: elsewhere
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, "log.jsonl"), "a") as f:
                 f.write(json.dumps(dict(out, wall=time.time())) + "\n")

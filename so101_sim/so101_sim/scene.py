@@ -43,6 +43,9 @@ HIDDEN_FROM_CAMERA = 5   # geom group the wrist camera does not render
 # fixed overhead camera (eye, look-at point in base_link, m): a stand-in for the planned top camera,
 # in front of the arm, looking back and down at the workspace (base at the top of the image)
 TOP_CAMERA = ((0.58, -0.04, 0.42), (0.20, -0.04, 0.0))
+# PLA / paper sliding friction. MuJoCo takes the larger of two geoms' values; at its default of 1 the
+# opening moving jaw dragged a released cube ~3 cm along (3 of 32 sim demos, 2026-12-12)
+JAW_FRICTION = 0.5
 COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
 MARKER_DICT = cv2.aruco.DICT_4X4_50
 
@@ -170,6 +173,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
     for g in spec.geoms:
         if g.contype:
             g.contype, g.conaffinity = 2, 1          # robot + table: hit cubes, not themselves
+            g.friction = [JAW_FRICTION, 0.005, 0.0001]
             if g.type == mujoco.mjtGeom.mjGEOM_MESH:
                 g.group = COLLISION_GROUP            # the visual mesh draws it
         if g.parent.name in CAMERA_BODIES:
@@ -210,7 +214,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         b.add_freejoint(name=c.name)
         g = b.add_geom(name=c.name, type=mujoco.mjtGeom.mjGEOM_BOX, size=[c.edge / 2] * 3, mass=c.mass, material=mat.name)
         g.contype, g.conaffinity, g.condim = 1, 3, 4
-        g.friction = [1.0, 0.01, 0.001]
+        g.friction = [JAW_FRICTION, 0.005, 0.0001]
         g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in
 
     # wrist camera: OpenCV optical frame (x right, y down, z forward) -> MuJoCo camera (x right, y up, looks -z)
