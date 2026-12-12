@@ -14,11 +14,12 @@ from moveit_configs_utils import MoveItConfigsBuilder
 
 def generate_launch_description():
     use_mock_hardware = LaunchConfiguration("use_mock_hardware")
+    sim_servo = LaunchConfiguration("sim_servo")
     moveit_config = (
         MoveItConfigsBuilder("so101", package_name="so101_moveit_config")
         .robot_description(
             file_path=os.path.join(get_package_share_directory("so101_description"), "urdf", "so101.urdf.xacro"),
-            mappings={"ros2_control": "true", "use_mock_hardware": use_mock_hardware},
+            mappings={"ros2_control": "true", "use_mock_hardware": use_mock_hardware, "sim_servo": sim_servo},
         )
         .robot_description_semantic(file_path="config/so101.srdf")
         .robot_description_kinematics(file_path="config/kinematics.yaml")
@@ -32,6 +33,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("use_mock_hardware", default_value="true",
                               description="mock_components/GenericSystem instead of the servo bus"),
+        DeclareLaunchArgument("sim_servo", default_value="false",
+                              description="with use_mock_hardware: simulated servos that move like the real ones"),
         DeclareLaunchArgument("camera", default_value="false",
                               description="Start the wrist camera (image in RViz, hand-eye transform in TF)"),
         DeclareLaunchArgument("cubes", default_value="false",
@@ -42,7 +45,7 @@ def generate_launch_description():
                               description="Start the so101_dashboard window (3D view, tasks, camera, telemetry)"),
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare("so101_bringup"), "launch", "so101_control.launch.py"]),
-            launch_arguments={"use_mock_hardware": use_mock_hardware}.items(),
+            launch_arguments={"use_mock_hardware": use_mock_hardware, "sim_servo": sim_servo}.items(),
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare("so101_perception"), "launch", "wrist_camera.launch.py"]),

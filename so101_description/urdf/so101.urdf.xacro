@@ -6,6 +6,8 @@
   <xacro:arg name="table" default="true"/>
   <xacro:arg name="ros2_control" default="false"/>
   <xacro:arg name="use_mock_hardware" default="true"/>
+  <!-- with use_mock_hardware: the measured servo model (so101_hardware/SO101SimServo) instead of ideal joints -->
+  <xacro:arg name="sim_servo" default="false"/>
 
   <!-- Calibrated joint origins (tools/so101_hand_eye.py kinematics), used by so101_new_calib.urdf. -->
   <xacro:property name="kinematics_file" value="${xacro.load_yaml('$(arg kinematics)')}"/>
@@ -48,6 +50,6 @@
 
   <xacro:if value="$(arg ros2_control)">
     <xacro:include filename="$(find so101_description)/urdf/so101.ros2_control.xacro"/>
-    <xacro:so101_ros2_control name="so101" use_mock_hardware="$(arg use_mock_hardware)"/>
+    <xacro:so101_ros2_control name="so101" use_mock_hardware="$(arg use_mock_hardware)" sim_servo="$(arg sim_servo)"/>
   </xacro:if>
 </robot>

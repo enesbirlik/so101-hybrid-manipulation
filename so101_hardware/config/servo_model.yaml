@@ -1,0 +1,16 @@
+# Servo model of the SO-101's ST3215 joints (include/so101_hardware/servo_model.hpp), used by the
+# so101_hardware/SO101SimServo plugin. shoulder_pan / shoulder_lift / elbow_flex fitted by
+# scripts/fit_servo_model.py to the 2026-12-09 joint sweeps (no host friction offset; P as in the URDF).
+# Held-out 0.1 rad/s sweeps, rms error vs the real arm: ideal joint -> this model
+#   shoulder_pan: 0.64 -> 0.11 deg
+#   shoulder_lift: 1.20 -> 0.20 deg
+#   elbow_flex: 1.06 -> 0.45 deg
+# wrist_flex / wrist_roll / gripper: not fitted; breakaway 4-7 ticks measured 2026-12-10, speed as the pan.
+# Units: kp 1/s, vmax rad/s, base ticks, k ticks/cm, kinetic fraction, delay 10 ms cycles, sag ticks/cm.
+joints:
+  shoulder_pan: {kp: 12.68, vmax: 3.03, base: 6.44, k: 0.000, kinetic: 0.315, delay: 3, sag: 0.000}
+  shoulder_lift: {kp: 13.00, vmax: 7.28, base: 4.11, k: 1.131, kinetic: 0.627, delay: 2, sag: -0.872}
+  elbow_flex: {kp: 28.14, vmax: 3.03, base: 8.02, k: 1.449, kinetic: 0.321, delay: 3, sag: -0.215}
+  wrist_flex: {kp: 12.68, vmax: 3.03, base: 5.0, k: 0.0, kinetic: 0.315, delay: 3, sag: 0.0}
+  wrist_roll: {kp: 12.68, vmax: 3.03, base: 5.0, k: 0.0, kinetic: 0.315, delay: 3, sag: 0.0}
+  gripper: {kp: 12.68, vmax: 3.03, base: 4.0, k: 0.0, kinetic: 0.315, delay: 3, sag: 0.0}

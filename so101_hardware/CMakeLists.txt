@@ -16,6 +16,7 @@ find_package(yaml-cpp REQUIRED)
 add_library(so101_hardware SHARED
   src/feetech_bus.cpp
   src/so101_hardware.cpp
+  src/so101_sim_servo.cpp
 )
 target_compile_features(so101_hardware PUBLIC cxx_std_17)
 target_include_directories(so101_hardware PUBLIC
@@ -34,6 +35,7 @@ target_link_libraries(so101_hardware PUBLIC
 pluginlib_export_plugin_description_file(hardware_interface so101_hardware.xml)
 
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(TARGETS so101_hardware
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
@@ -51,6 +53,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_runtime_gains so101_hardware)
   ament_add_gtest(test_friction_offset test/test_friction_offset.cpp)
   target_link_libraries(test_friction_offset so101_hardware)
+  ament_add_gtest(test_servo_model test/test_servo_model.cpp)
+  target_link_libraries(test_servo_model so101_hardware)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
