@@ -10,10 +10,11 @@ from launch_ros.substitutions import FindPackageShare
 
 def generate_launch_description():
     use_mock_hardware = LaunchConfiguration("use_mock_hardware")
+    sim_servo = LaunchConfiguration("sim_servo")
     robot_description = ParameterValue(
         Command([
             "xacro ", PathJoinSubstitution([FindPackageShare("so101_description"), "urdf", "so101.urdf.xacro"]),
-            " ros2_control:=true use_mock_hardware:=", use_mock_hardware,
+            " ros2_control:=true use_mock_hardware:=", use_mock_hardware, " sim_servo:=", sim_servo,
         ]),
         value_type=str,
     )
@@ -25,6 +26,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("use_mock_hardware", default_value="true",
                               description="mock_components/GenericSystem instead of the servo bus"),
+        DeclareLaunchArgument("sim_servo", default_value="false",
+                              description="with use_mock_hardware: simulated servos that move like the real ones"),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",

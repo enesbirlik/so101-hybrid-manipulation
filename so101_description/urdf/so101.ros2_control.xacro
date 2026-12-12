@@ -25,11 +25,17 @@
        2 of 2); without it the touch is seen (2 of 2). -->
   <xacro:property name="friction_fraction" value="0.7"/>
   <xacro:property name="joint_friction" value="${dict(shoulder_pan=dict(base=7), shoulder_lift=dict(base=4, k=1.5), elbow_flex=dict(base=4, k=0.75))}"/>
-  <xacro:macro name="so101_ros2_control" params="name use_mock_hardware">
+  <xacro:macro name="so101_ros2_control" params="name use_mock_hardware sim_servo:=false">
     <ros2_control name="${name}" type="system">
       <hardware>
-        <xacro:if value="${use_mock_hardware}">
+        <xacro:if value="${use_mock_hardware and not sim_servo}">
           <plugin>mock_components/GenericSystem</plugin>
+        </xacro:if>
+        <xacro:if value="${use_mock_hardware and sim_servo}">
+          <!-- simulated servos that move like the real ones (stick-slip, gravity breakaway and sag, ticks,
+               read delay; config/servo_model.yaml), with the real plugin's friction pre-compensation -->
+          <plugin>so101_hardware/SO101SimServo</plugin>
+          <param name="friction_fraction">${friction_fraction}</param>
         </xacro:if>
         <xacro:unless value="${use_mock_hardware}">
           <!-- the ST3215 bus; parameters and defaults in so101_hardware/README.md -->
