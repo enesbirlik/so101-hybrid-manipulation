@@ -103,6 +103,14 @@ def main():
                     help="the jaws back off this far toward the fixed jaw before rising off the placed cube")
     ap.add_argument("--release-deg", type=float, default=20.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
+    ap.add_argument("--closeup-s", type=float, default=0.6,
+                    help="look at the cube again from the hover stop for up to this long and re-aim the descent "
+                         "(0 = off). The LOOK estimate alone left the hand 1-1.5 cm off in 5 of 12 runs (2026-12-11)")
+    ap.add_argument("--closeup-settle-s", type=float, default=0.12,
+                    help="frames taken earlier than this after the hover stop are not used (motion blur)")
+    ap.add_argument("--closeup-min-shift-mm", type=float, default=2.0, help="re-aim only when the close-up moved more")
+    ap.add_argument("--probe-release", action="store_true",
+                    help="debug: look at the cube on the table before opening the jaws (adds ~0.5 s)")
     ap.add_argument("--preclose-deg", type=float, default=0.0,
                     help="jaws close to this on the last part of the way down (0 = off). 20 (~40 mm, 5 mm each side of a "
                          "30 mm cube) saved ~0.3 s but, with the 5-9 mm position error of the untrimmed chain, landed a jaw on "
@@ -133,13 +141,17 @@ def main():
     det, state, grip, node_state = {}, {}, {}, {}
 
     raw = {}
+    frames = []     # per-frame detections of the cube: (wall time received, xy, yaw)
 
     def on_raw(m):
         for d in m.detections:
             if d.results and d.results[0].hypothesis.class_id == cube:
                 p = d.results[0].pose.pose
                 q = p.orientation
-                raw.update(xy=np.array([p.position.x, p.position.y]), yaw=2 * math.atan2(q.z, q.w), t=time.time())
+                xy, yaw = np.array([p.position.x, p.position.y]), 2 * math.atan2(q.z, q.w)
+                raw.update(xy=xy, yaw=yaw, t=time.time())
+                frames.append((time.time(), xy, yaw))
+                del frames[:-40]
 
     def on_tracked(m):
         """The detector's filtered track (what the pick node uses): a steadier yaw than one raw frame,
@@ -238,6 +250,23 @@ def main():
             elif time.time() - t_last >= window and g < a.open_deg - 5.0:
                 return True
         return False
+
+    def close_up(since, tmax, agree_mm=3.0, n_min=2):
+        """Median of the per-frame detections received after `since` once n_min of them agree within
+        agree_mm (the tracked filter still holds the far view). None when the cube is not seen in time."""
+        end = since + tmax
+        while time.time() < end:
+            obs = [(xy, yaw) for t, xy, yaw in list(frames) if t >= since]
+            if len(obs) >= n_min:
+                xs = np.array([o[0] for o in obs])
+                med = np.median(xs, axis=0)
+                if np.max(np.linalg.norm(xs - med, axis=1)) * 1000 <= agree_mm:
+                    yaws = np.array([o[1] for o in obs])
+                    # yaw mod 90 deg (square cube): average on the 4x circle
+                    yaw = math.atan2(np.mean(np.sin(4 * yaws)), np.mean(np.cos(4 * yaws))) / 4
+                    return med, yaw, len(obs)
+            time.sleep(0.01)
+        return None
 
     def calibrate():
         """Static error (plan - measured) at each grid point 5 cm up, approached from 8 cm like the descent."""
@@ -359,7 +388,37 @@ def main():
         arm_goal([pick.hover.q], [0.6 * S])
         arrive(pick.hover.q, a.hover_deg, 0.6 + S, window=0.02)
         mark("over cube")
-        arm_goal(down, [0.3 * S * (k + 1) / nd for k in range(nd)])
+        first = 0.3 * S / nd
+        if a.closeup_s > 0:
+            cu = close_up(time.time() + a.closeup_settle_s, a.closeup_settle_s + a.closeup_s)
+            if cu is None:
+                out["closeup"] = "not seen"
+                mark("close-up: not seen")
+            else:
+                xy2, yaw2, nobs = cu
+                shift = float(np.linalg.norm(xy2 - det["xy"]) * 1000)
+                out["closeup"] = dict(cm=[round(float(v) * 100, 1) for v in xy2], shift_mm=round(shift, 1),
+                                      yaw_deg=round(math.degrees(yaw2), 1), frames=nobs)
+                dyaw = math.degrees((yaw2 - det["yaw"] + math.pi / 4) % (math.pi / 2) - math.pi / 4)
+                out["closeup"]["dyaw_deg"] = round(dyaw, 1)
+                if abs(dyaw) > 10.0:     # a side-face marker gives a wrong yaw: keep the LOOK one
+                    yaw2 = det["yaw"]
+                if a.closeup_min_shift_mm < shift <= 40.0:
+                    re, why = pl.plan_cube(xy2, yaw2, math.radians(a.open_deg), hover_h=0.06, hover_min_h=0.05,
+                                           grasp_h=0.011)
+                    if re is not None:
+                        pick = re
+                        b_pick = bias_at(bias_points, xy2)
+                        down = [np.asarray(r.q) + b_pick for r in pick.descent]
+                        nd = len(down)
+                        first = 0.3 * S / nd + 0.15 * S      # the hand also moves sideways on the first leg
+                        out["closeup"]["reaimed"] = True
+                    else:
+                        out["closeup"]["why"] = why
+                elif shift > 40.0:
+                    raise SystemExit(f"close-up {shift:.0f} mm from the LOOK estimate: wrong cube or bad calibration")
+                mark(f"close-up {shift:.1f} mm")
+        arm_goal(down, [first + 0.3 * S * k / nd for k in range(nd)])
         if a.preclose_deg > 0:
             grip_to(max(a.preclose_deg, a.hold_deg), 0.25 * S)     # the jaws come in while the hand goes down
         time.sleep(0.2 * S)
@@ -411,6 +470,9 @@ def main():
         # Release: the jaws must be clear of the cube before the hand moves, and the hand leaves straight
         # up along the descent line. Leaving at once, in one joint-space move, swept the half-open jaws
         # sideways and pushed the cube up to 1.4 cm off its target (user, 2026-12-11).
+        if a.probe_release:      # debug: where the camera sees the cube while it still sits in the jaws
+            seen = close_up(time.time() + 0.15, 1.0)
+            out["held_seen_cm"] = None if seen is None else [round(float(v) * 100, 1) for v in seen[0]]
         grip_to(a.open_deg, 0.15 * S)
         opened = jaws_open(a.release_deg, 0.6)
         mark("released" if opened else "released (late)")
@@ -418,6 +480,12 @@ def main():
         code = wait_done(arm_goal(up, [0.35 * S * (k + 1) / len(up) for k in range(len(up))]), 5)
         mark("done")
         out.update(ok=code == 0, total_s=log[-1][1], steps=log)
+        # where the cube really stands, seen from above right after the release (not timed): tells a cube
+        # pushed on the release apart from a LOOK estimate that is off at that spot
+        if a.closeup_s > 0:
+            seen = close_up(time.time() + 0.15, 0.8)
+            if seen is not None:
+                out["placed_seen_cm"] = [round(float(v) * 100, 1) for v in seen[0]]
     finally:
         tq.publish(Float64MultiArray(data=[1000.0]))
         if "ok" in out and not out.get("calibrated"):
