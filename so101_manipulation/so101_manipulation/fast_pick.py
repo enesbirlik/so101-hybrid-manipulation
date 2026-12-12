@@ -99,8 +99,10 @@ def main():
     ap.add_argument("--max-grip-deg", type=float, default=13.5,
                     help="jaws stopped wider than this = the cube is caught across an edge (30 mm cube: 11.6-12.9 deg square)")
     ap.add_argument("--retries", type=int, default=1, help="new attempts (fresh LOOK detection) after a skewed grip")
-    ap.add_argument("--release-back-mm", type=float, default=4.0,
-                    help="the jaws back off this far toward the fixed jaw before rising off the placed cube")
+    ap.add_argument("--release-back-mm", type=float, default=0.0,
+                    help="the jaws back off this far toward the fixed jaw before rising off the placed cube. 4 mm "
+                         "dragged the cube along with the fixed jaw by 10-21 mm in the fast chain; 0 gave 2-7 mm "
+                         "(camera, cube in the jaws vs after the release, 2026-12-12)")
     ap.add_argument("--release-deg", type=float, default=20.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
     ap.add_argument("--closeup-s", type=float, default=0.6,
@@ -109,6 +111,9 @@ def main():
     ap.add_argument("--closeup-settle-s", type=float, default=0.12,
                     help="frames taken earlier than this after the hover stop are not used (motion blur)")
     ap.add_argument("--closeup-min-shift-mm", type=float, default=2.0, help="re-aim only when the close-up moved more")
+    ap.add_argument("--clear-cm", type=float, default=6.5,
+                    help="refuse a target with another cube's centre closer than this (the fixed jaw needs room "
+                         "beside the cube: a neighbour 7 cm off got the placed cube dragged against it, 2026-12-12)")
     ap.add_argument("--probe-release", action="store_true",
                     help="debug: look at the cube on the table before opening the jaws (adds ~0.5 s)")
     ap.add_argument("--preclose-deg", type=float, default=0.0,
@@ -153,11 +158,16 @@ def main():
                 frames.append((time.time(), xy, yaw))
                 del frames[:-40]
 
+    others = {}     # every other tracked cube: name -> (xy, wall time)
+
     def on_tracked(m):
         """The detector's filtered track (what the pick node uses): a steadier yaw than one raw frame,
         whose side-face markers gave grips caught across an edge (2026-12-11)."""
         now = n.get_clock().now().nanoseconds * 1e-9
         for d in m.detections:
+            if d.results and d.results[0].hypothesis.class_id != cube:
+                p = d.results[0].pose.pose.position
+                others[d.results[0].hypothesis.class_id] = (np.array([p.x, p.y]), time.time())
             if d.results and d.results[0].hypothesis.class_id == cube:
                 age = now - (d.header.stamp.sec + d.header.stamp.nanosec * 1e-9)
                 if age < 0.5:
@@ -348,6 +358,11 @@ def main():
             det.update(raw, source="detections")
         if "xy" not in det:
             raise SystemExit(f"{cube} not seen from the LOOK pose")
+        tgt = np.array([a.x, a.y]) / 100
+        near = sorted((float(np.linalg.norm(xy - tgt)) * 100, k) for k, (xy, _) in others.items())
+        if near and near[0][0] < a.clear_cm:
+            raise SystemExit(f"target ({a.x}, {a.y}) cm is {near[0][0]:.1f} cm from {near[0][1]} "
+                             f"(needs {a.clear_cm:.1f} cm): not placing there")
         m = ArmModel()
         pl = GraspPlanner(m)
         pick, why = pl.plan_cube(det["xy"], det["yaw"], math.radians(a.open_deg), hover_h=0.06, hover_min_h=0.05,
