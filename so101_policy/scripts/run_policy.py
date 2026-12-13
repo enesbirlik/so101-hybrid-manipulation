@@ -10,11 +10,12 @@ targets out to the trajectory controllers.
 First in the MuJoCo world (so101_sim). On the real arm only with the user's go-ahead for that run
 (CLAUDE.md), and with --max-step-deg small.
 
-Observation: observation.state = the 6 measured joints [rad] (as so101_record_demos stores them), one image
+Observation: observation.state = the 6 measured joints in degrees (scripts/to_lerobot.py stores the dataset in
+degrees; --units rad for a dataset kept in radians), one image
 per camera named like the dataset (observation.images.wrist / .top). --rename-map maps them to the
 names the policy was trained on (SmolVLA base: camera1, camera2), as in training.
 
-Action: 6 joint targets [rad], sent at --hz as one-point trajectories. Safety, applied to every action:
+Action: 6 joint targets in the dataset's units, converted to rad and sent at --hz as one-point trajectories. Safety, applied to every action:
 targets are clamped to the joint limits and to at most --max-step-deg from the measured joint per step.
 The script stops after --seconds or on Ctrl-C and then holds the measured pose. --dry-run logs the actions
 without sending them.
@@ -48,6 +49,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--max-step-deg", type=float, default=4.0, help="largest change per action and joint")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--units", choices=["deg", "rad"], default="deg", help="joint units of the training dataset")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log", default="", help="jsonl of observations' joints and actions")
     a = ap.parse_args()
@@ -137,11 +139,13 @@ def main():
             with lock:
                 q = latest["q"].copy()
                 obs = {f"observation.images.{c}": latest["img"][c] for c in cams}
-            obs["observation.state"] = q
+            obs["observation.state"] = np.degrees(q).astype(np.float32) if a.units == "deg" else q
             ti = time.monotonic()
             act = predict_action(obs, policy, device, pre, post, use_amp=False, task=a.task, robot_type="so101")
             t_inf.append(time.monotonic() - ti)
             act = np.asarray(act.squeeze(0).cpu().numpy() if hasattr(act, "cpu") else act, np.float32)[:6]
+            if a.units == "deg":
+                act = np.radians(act).astype(np.float32)
             target = np.clip(np.clip(act, q - step_max, q + step_max), lo, hi)
             clipped += int(np.any(np.abs(target - act) > 1e-6))
             if not a.dry_run:
