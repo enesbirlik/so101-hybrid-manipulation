@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!--
+  Condition C of the experiment plan (classical only): look, pick, place.
+
+  Blackboard inputs (so101_bt_run -set key=value):
+    place_x_cm, place_y_cm  target on the table, base_link [cm]   (required)
+    cube                    preferred cube id, e.g. 3 or cube_3   (optional)
+
+  Reading the tree:
+    Sequence              runs its children in order, stops at the first FAILURE
+    RetryUntilSuccessful  runs its child again after a FAILURE, up to num_attempts times
+    {key}                 a blackboard entry: Overview writes {cube_id}, PickCube reads it
+-->
+<root BTCPP_format="4" main_tree_to_execute="PickPlaceClassic">
+  <BehaviorTree ID="PickPlaceClassic">
+    <Sequence name="PickPlace">
+      <RetryUntilSuccessful name="LookAndPickRetry" num_attempts="2">
+        <Sequence name="LookAndPick">
+          <Overview name="Look" prefer="{cube}" cube_id="{cube_id}" cube_count="{cube_count}"/>
+          <PickCube name="Pick" cube_id="{cube_id}" failed_phase="{pick_failed_phase}"/>
+        </Sequence>
+      </RetryUntilSuccessful>
+      <PlaceCube name="Place" x_cm="{place_x_cm}" y_cm="{place_y_cm}"/>
+    </Sequence>
+  </BehaviorTree>
+</root>
