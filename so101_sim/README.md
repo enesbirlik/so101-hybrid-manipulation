@@ -35,11 +35,27 @@ so101_bench fast 0 --out-dir ~/so101_data/bench_sim
 
 `cubes`: `k:x_cm,y_cm[,yaw_deg]`, separated by `;`. The world publishes:
 
-- `wrist_camera/image_raw/compressed` and `camera_info`, the same as the camera node.
+- `wrist_camera/image_raw[/compressed]` and `camera_info`, the same as the camera node.
+- `top_camera/image_raw[/compressed]`, a fixed overhead view (`scene.TOP_CAMERA`); a stand-in for the
+  planned top camera.
 - `sim/cubes`, the ground truth.
 - `sim/blocked`, the gripper stalled on a cube; the sim servo plugin stops there.
 
-It also offers `~/reset`, which puts the cubes back.
+It also offers two services:
+
+- `~/reset` puts the cubes back.
+- `~/randomize` changes the table colour, the light and the top camera pose.
+
+## Demos for a policy
+
+```bash
+so101_record_demos 0 --episodes 150 --cameras "wrist,top=/top_camera/image_raw" \
+    --before-episode /so101_sim_world/randomize --session sim_v1
+env -u PYTHONPATH ~/.venvs/lerobot/bin/python so101_policy/scripts/to_lerobot.py ~/so101_data/demos/raw/sim_v1 \
+    --out ~/so101_data/demos/lerobot/so101_sim_v1 --repo-id local/so101_sim_v1
+```
+
+Training runs in the cloud: `so101_policy/notebooks/smolvla_finetune_colab.ipynb`.
 
 ## Offline
 

@@ -33,15 +33,17 @@ def main():
     sessions = [os.path.expanduser(s) for s in a.session]
     cfg = json.load(open(os.path.join(sessions[0], "session.json")))
     joints, cams, fps = cfg["joints"], list(cfg["cameras"]), int(cfg["fps"])
-    first = sorted(glob.glob(os.path.join(sessions[0], "ep_*", "images", cams[0], "*.jpg")))[0]
-    h, w = np.asarray(Image.open(first)).shape[:2]
+    shape = {}   # per camera: the wrist (640x360) and top (640x480) views differ
+    for c in cams:
+        first = sorted(glob.glob(os.path.join(sessions[0], "ep_*", "images", c, "*.jpg")))[0]
+        shape[c] = np.asarray(Image.open(first)).shape[:2]
     names = [f"{j}.pos" for j in joints]
     features = {
         "observation.state": {"dtype": "float32", "shape": (len(joints),), "names": names},
         "action": {"dtype": "float32", "shape": (len(joints),), "names": names},
     }
     for c in cams:
-        features[f"observation.images.{c}"] = {"dtype": "video", "shape": (h, w, 3),
+        features[f"observation.images.{c}"] = {"dtype": "video", "shape": (*shape[c], 3),
                                                "names": ["height", "width", "channels"]}
     out = os.path.expanduser(a.out)
     if os.path.exists(out):

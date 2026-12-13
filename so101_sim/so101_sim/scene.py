@@ -40,6 +40,14 @@ CUBE_COLOURS = [(0.96, 0.55, 0.55), (0.45, 0.70, 0.95), (0.50, 0.85, 0.50),
 FACES_PER_CUBE = 6
 CAMERA_BODIES = ("wrist_camera_link", "wrist_camera_mount_link")
 HIDDEN_FROM_CAMERA = 5   # geom group the wrist camera does not render
+# fixed overhead camera (eye, look-at point in base_link, m): a stand-in for the planned top camera,
+# in front of the arm, looking back and down at the workspace (base at the top of the image)
+TOP_CAMERA = ((0.58, -0.04, 0.42), (0.20, -0.04, 0.0))
+# Jaw/cube friction. It sets where the squeezed cube settles and with it the stall angle: 1.0 -> 12.3 deg,
+# 0.7 -> 13.3, 0.5 -> 13.8, against 11.6-12.9 measured on the arm (and gripper_offset_deg is fitted at 1.0).
+# 0.5 also moved sim placements +7 mm (bench 9 mm median vs 2.9 at 1.0, arm 4.4-5.4). At 1.0 the opening
+# jaw sometimes drags a released cube ~3 cm (3 of 32 demos); the recorder's error check drops those.
+JAW_FRICTION = 1.0
 COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
 MARKER_DICT = cv2.aruco.DICT_4X4_50
 
@@ -140,8 +148,21 @@ def _quat_of(R) -> np.ndarray:
     return q
 
 
+def look_at_quat(eye, at, up=(0.0, 0.0, 1.0)) -> np.ndarray:
+    """Quaternion of a MuJoCo camera at `eye` looking at `at` (camera -z forward, +y up)."""
+    f = np.asarray(at, float) - np.asarray(eye, float)
+    f /= np.linalg.norm(f)
+    x = np.cross(f, up)
+    if np.linalg.norm(x) < 1e-6:          # looking straight down: image x along world -y
+        x = np.array([0.0, -1.0, 0.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(x, f)
+    return _quat_of(np.column_stack([x, y, -f]))
+
+
 def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, act: Actuation = Actuation(),
-          camera_fovy_deg: float = 90.0, cache: Path = CACHE, timestep: float = 0.002):
+          camera_fovy_deg: float = 90.0, cache: Path = CACHE, timestep: float = 0.002,
+          top_camera=TOP_CAMERA, top_fovy_deg: float = 60.0):
     """-> (MjModel, info). `urdf`: robot description with absolute mesh paths (resolve_packages).
     `hand_eye`: wrist_camera_hand_eye.yaml (gripper_link -> OpenCV optical frame)."""
     spec = mujoco.MjSpec.from_string(_with_compiler(urdf))
@@ -154,6 +175,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
     for g in spec.geoms:
         if g.contype:
             g.contype, g.conaffinity = 2, 1          # robot + table: hit cubes, not themselves
+            g.friction = [JAW_FRICTION, 0.005, 0.0001]
             if g.type == mujoco.mjtGeom.mjGEOM_MESH:
                 g.group = COLLISION_GROUP            # the visual mesh draws it
         if g.parent.name in CAMERA_BODIES:
@@ -172,7 +194,9 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         a.forcelimited = True
         a.forcerange = [-f, f]
 
-    # light and a floor-coloured backdrop for the camera
+    # light, and a floor below the table so no view ends in black
+    spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, -0.75],
+                            rgba=[0.35, 0.35, 0.38, 1], contype=0, conaffinity=0)
     spec.worldbody.add_light(pos=[0.2, 0.0, 1.2], dir=[0, 0, -1], diffuse=[0.8, 0.8, 0.8])
     spec.worldbody.add_light(pos=[-0.3, 0.4, 0.8], dir=[0.5, -0.5, -1], diffuse=[0.3, 0.3, 0.3])
 
@@ -192,7 +216,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         b.add_freejoint(name=c.name)
         g = b.add_geom(name=c.name, type=mujoco.mjtGeom.mjGEOM_BOX, size=[c.edge / 2] * 3, mass=c.mass, material=mat.name)
         g.contype, g.conaffinity, g.condim = 1, 3, 4
-        g.friction = [1.0, 0.01, 0.001]
+        g.friction = [JAW_FRICTION, 0.005, 0.0001]
         g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in
 
     # wrist camera: OpenCV optical frame (x right, y down, z forward) -> MuJoCo camera (x right, y up, looks -z)
@@ -202,6 +226,10 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
     R_cam = R_opt.reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
     hand = spec.body(hand_eye.get("parent_frame", "gripper_link"))
     hand.add_camera(name="wrist", pos=[t["x"], t["y"], t["z"]], quat=_quat_of(R_cam), fovy=camera_fovy_deg)
+
+    if top_camera is not None:
+        eye, at = np.asarray(top_camera[0], float), np.asarray(top_camera[1], float)
+        spec.worldbody.add_camera(name="top", pos=eye, quat=look_at_quat(eye, at), fovy=top_fovy_deg)
 
     model = spec.compile()
     info = {"split_collision": split, "cubes": [c.name for c in cubes], "table_z": table_z}

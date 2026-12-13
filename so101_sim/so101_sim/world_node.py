@@ -7,10 +7,15 @@ sag and delay. This node mirrors them into MuJoCo (stiff position actuators; the
 so it stalls on a cube), steps the physics in real time and publishes what the real camera node does:
 
     wrist_camera/image_raw/compressed   sensor_msgs/CompressedImage   640x360 fisheye JPEG, 15 Hz
+    wrist_camera/image_raw              sensor_msgs/Image             the same frame uncompressed (demo recorder)
     wrist_camera/camera_info            sensor_msgs/CameraInfo
+    top_camera/image_raw[/compressed]   sensor_msgs/Image             fixed overhead pinhole view, 640x480
+                                                                      (scene.TOP_CAMERA; stand-in for the planned top camera)
     sim/cubes                           vision_msgs/Detection3DArray  ground truth (id cube_<k>)
     sim/blocked                         sensor_msgs/JointState        joints held back by contact (see below)
     ~/reset                             std_srvs/Trigger              cubes back to their start poses
+    ~/randomize                         std_srvs/Trigger              new light, table colour and top camera pose
+                                                                      (domain randomization for demos; JSON answer)
 
 The cube detector then runs on the rendered frames as on the real ones (wrist_camera.launch.py
 camera:=false cubes:=true), and the pick nodes on its detections.
@@ -35,6 +40,7 @@ import sys
 import time
 
 import cv2
+import mujoco
 import numpy as np
 import rclpy
 import yaml
@@ -43,7 +49,7 @@ from geometry_msgs.msg import Pose
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from control_msgs.msg import JointTrajectoryControllerState
-from sensor_msgs.msg import CameraInfo, CompressedImage, JointState
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
@@ -88,8 +94,14 @@ class World(Node):
         self.pub_blocked = self.create_publisher(JointState, "sim/blocked", 10)
         self.pub_jpeg = self.create_publisher(CompressedImage, "wrist_camera/image_raw/compressed", qos_profile_sensor_data)
         self.pub_info = self.create_publisher(CameraInfo, "wrist_camera/camera_info", qos_profile_sensor_data)
+        self.pub_raw = self.create_publisher(Image, "wrist_camera/image_raw", qos_profile_sensor_data)
+        self.pub_top = self.create_publisher(Image, "top_camera/image_raw", qos_profile_sensor_data)
+        self.pub_top_jpeg = self.create_publisher(CompressedImage, "top_camera/image_raw/compressed", qos_profile_sensor_data)
+        self.top = None
         self.pub_truth = self.create_publisher(Detection3DArray, "sim/cubes", 10)
         self.create_service(Trigger, "~/reset", self.on_reset)
+        self.create_service(Trigger, "~/randomize", self.on_randomize)
+        self.rng = np.random.default_rng(int(dp("seed", 0).value) or None)
         self.get_logger().info("waiting for robot_description ...")
 
     def on_description(self, msg: String):
@@ -101,6 +113,7 @@ class World(Node):
         K, D, size = camera.load_fisheye(self.calib)
         self.cam = camera.FisheyeCamera(model, K, D, size)
         self.info = self.camera_info(K, D, size)
+        self.top = mujoco.Renderer(model, 480, 640)
         self.start_q = None
         self.last = time.monotonic()
         self.create_timer(0.01, self.tick)
@@ -158,17 +171,37 @@ class World(Node):
             msg.header.stamp = self.get_clock().now().to_msg()
             self.pub_blocked.publish(msg)
 
+    @staticmethod
+    def raw(img, stamp, frame_id):
+        m = Image(height=img.shape[0], width=img.shape[1], encoding="bgr8", step=img.shape[1] * 3, data=img.tobytes())
+        m.header.stamp, m.header.frame_id = stamp, frame_id
+        return m
+
+    def jpeg(self, img, stamp, frame_id):
+        m = CompressedImage(format="bgr8; jpeg compressed bgr8",
+                            data=cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])[1].tobytes())
+        m.header.stamp, m.header.frame_id = stamp, frame_id
+        return m
+
     def publish_camera(self):
-        if self.start_q is None or (not self.pub_jpeg.get_subscription_count() and not self.pub_info.get_subscription_count()):
+        if self.start_q is None:
             return
-        img = self.cam.render(self.sim.d)
         stamp = self.get_clock().now().to_msg()
-        msg = CompressedImage(format="bgr8; jpeg compressed bgr8",
-                              data=cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])[1].tobytes())
-        msg.header.stamp, msg.header.frame_id = stamp, self.frame_id
-        self.pub_jpeg.publish(msg)
-        self.info.header.stamp = stamp
-        self.pub_info.publish(self.info)
+        if self.pub_jpeg.get_subscription_count() or self.pub_raw.get_subscription_count() or self.pub_info.get_subscription_count():
+            img = self.cam.render(self.sim.d)
+            if self.pub_jpeg.get_subscription_count():
+                self.pub_jpeg.publish(self.jpeg(img, stamp, self.frame_id))
+            if self.pub_raw.get_subscription_count():
+                self.pub_raw.publish(self.raw(img, stamp, self.frame_id))
+            self.info.header.stamp = stamp
+            self.pub_info.publish(self.info)
+        if self.pub_top.get_subscription_count() or self.pub_top_jpeg.get_subscription_count():
+            self.top.update_scene(self.sim.d, camera="top")
+            img = cv2.cvtColor(self.top.render(), cv2.COLOR_RGB2BGR)
+            if self.pub_top.get_subscription_count():
+                self.pub_top.publish(self.raw(img, stamp, "top_camera"))
+            if self.pub_top_jpeg.get_subscription_count():
+                self.pub_top_jpeg.publish(self.jpeg(img, stamp, "top_camera"))
 
     def publish_truth(self):
         if self.start_q is None:
@@ -194,6 +227,41 @@ class World(Node):
             out.detections.append(d)
         self.pub_truth.publish(out)
 
+    def on_randomize(self, req, resp):
+        """Domain randomization of what the cameras see; the physics and the arm stay as they are."""
+        if self.sim is None:
+            resp.success, resp.message = False, "no world yet"
+            return resp
+        import json
+        m, r = self.sim.m, self.rng
+        if not hasattr(self, "nominal"):
+            self.nominal = dict(light_diffuse=m.light_diffuse.copy(), light_pos=m.light_pos.copy(),
+                                cam_pos=m.cam_pos[m.camera("top").id].copy(), cam_quat=m.cam_quat[m.camera("top").id].copy())
+        out = {}
+        # table: wood to grey, brighter or darker
+        base = np.array([0.55, 0.45, 0.35]) if r.random() < 0.6 else np.full(3, r.uniform(0.3, 0.8))
+        rgb = np.clip(base * r.uniform(0.7, 1.3) + r.normal(0, 0.04, 3), 0.05, 1.0)
+        for g in range(m.ngeom):
+            if m.body(m.geom_bodyid[g]).name == "table":
+                m.geom_rgba[g, :3] = rgb
+        out["table_rgb"] = [round(float(v), 3) for v in rgb]
+        # lights: intensity and position
+        k = r.uniform(0.5, 1.3)
+        m.light_diffuse[:] = self.nominal["light_diffuse"] * k
+        m.light_pos[:] = self.nominal["light_pos"] + r.normal(0, 0.15, self.nominal["light_pos"].shape)
+        out["light_gain"] = round(float(k), 3)
+        # top camera: a few cm and degrees off its nominal place (it will not be mounted exactly there)
+        c = m.camera("top").id
+        eye = self.nominal["cam_pos"] + r.normal(0, 0.02, 3)
+        R0 = np.zeros(9)
+        mujoco.mju_quat2Mat(R0, self.nominal["cam_quat"])
+        at = eye + (-R0.reshape(3, 3)[:, 2]) * 0.5 + r.normal(0, 0.015, 3)
+        m.cam_pos[c] = eye
+        m.cam_quat[c] = scene.look_at_quat(eye, at)
+        out["top_eye"] = [round(float(v), 3) for v in eye]
+        resp.success, resp.message = True, json.dumps(out)
+        return resp
+
     def on_reset(self, req, resp):
         if self.sim is None:
             resp.success, resp.message = False, "no world yet"
@@ -218,6 +286,8 @@ def main():
     finally:
         if node.cam is not None:
             node.cam.close()
+        if node.top is not None:
+            node.top.close()
         node.destroy_node()
         rclpy.try_shutdown()
 
