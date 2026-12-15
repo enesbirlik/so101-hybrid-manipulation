@@ -20,10 +20,12 @@ base_link -> gripper_frame_link) are sampled every tick, and the trial is classi
   no_grasp     never lifted although the jaw tip got there
   dropped      lifted, came back to the table while the jaw tip was > --drop-mm away (fell out of the jaws)
   still_held   lifted and still in the air at the end
-  misplaced    put down by the hand, but toppled, outside the band, or back where it started
+  misplaced    put down by the hand, but toppled, outside the band, or back where it started; with --target
+               also when it is more than --place-mm from the target
 
-The demos carry no target in the observation (each one placed at a random free point of the band), so
-"misplaced" cannot mean "away from the target": it means a put-down the demos would not have produced.
+--target shows the green target disc (world `target` parameter) at each pose's target, for policies trained
+on demos that saw it (sim_v4 on); without it the place is judged only by the band, as the sim_v3 demos
+carried no target.
 Poses: POSES below, "in" = inside the demos' start range (x 19.3..28.8 cm, y -17.1..2.8 cm), "out" = a few cm
 beyond it.
 """
@@ -41,17 +43,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOOK_ARM = [0.0, -1.298, 0.727, 1.568, -1.48]        # first frame of every sim_v3 demo
 LOOK_GRIP = 0.508                                    # 29 deg, open, as in the demos
 BAND = ((18.0, 30.0), (-18.0, 4.0))                  # demo starts/targets, cm, with 1 cm slack
-# (label, x cm, y cm, yaw deg)
-POSES = [("in", 22.0, -5.0, 10), ("in", 25.0, -10.0, 0), ("in", 27.5, 0.0, 30), ("in", 20.0, -14.0, -20),
-         ("in", 24.0, 2.0, 45), ("in", 28.0, -6.0, -35), ("in", 21.0, -1.0, 15), ("in", 26.0, -15.0, 0),
-         ("in", 23.0, -8.0, -45), ("in", 19.5, -9.0, 25),
-         ("out", 17.0, -5.0, 0), ("out", 30.5, -6.0, 10), ("out", 24.0, -20.0, 0), ("out", 23.0, 5.5, -15),
-         ("out", 17.5, -14.0, 20), ("out", 28.0, 5.0, -30)]
+# (label, x cm, y cm, yaw deg, target x cm, target y cm); targets inside the place band, >= 6 cm from the cube
+POSES = [("in", 22.0, -5.0, 10, 27.0, -12.0), ("in", 25.0, -10.0, 0, 21.0, -2.0), ("in", 27.5, 0.0, 30, 22.0, -10.0),
+         ("in", 20.0, -14.0, -20, 26.0, -4.0), ("in", 24.0, 2.0, 45, 24.0, -9.0), ("in", 28.0, -6.0, -35, 20.5, -8.0),
+         ("in", 21.0, -1.0, 15, 27.0, -15.0), ("in", 26.0, -15.0, 0, 23.0, 1.0), ("in", 23.0, -8.0, -45, 28.0, -1.0),
+         ("in", 19.5, -9.0, 25, 25.5, -16.0),
+         ("out", 17.0, -5.0, 0, 25.0, -8.0), ("out", 30.5, -6.0, 10, 22.0, -12.0), ("out", 24.0, -20.0, 0, 23.0, -6.0),
+         ("out", 23.0, 5.5, -15, 26.0, -10.0), ("out", 17.5, -14.0, 20, 26.0, -3.0), ("out", 28.0, 5.0, -30, 21.0, -6.0)]
 LABELS_TR = {"success": "başarılı", "no_approach": "yaklaşamıyor", "no_grasp": "kavrayamıyor",
              "dropped": "düşürüyor", "still_held": "bırakmıyor (süre bitti)", "misplaced": "yanlış/devrik koyuyor"}
 
 
-def classify(trk, p0, upright_end, near_mm, drop_mm):
+def classify(trk, p0, upright_end, near_mm, drop_mm, target=None, place_mm=20.0):
     """trk: rows (t, cube x y z, tip x y z) in m. Returns (outcome, details)."""
     c = np.array([r[1:4] for r in trk])
     tip = np.array([r[4:7] for r in trk])
@@ -77,7 +80,10 @@ def classify(trk, p0, upright_end, near_mm, drop_mm):
         return "dropped", d
     in_band = BAND[0][0] <= end[0] * 100 <= BAND[0][1] and BAND[1][0] <= end[1] * 100 <= BAND[1][1]
     on_table = abs(end[2] - z0) < 0.005
-    if on_table and (upright_end or 0) > 0.95 and moved > 20 and in_band:
+    if target is not None:
+        d["target_err_mm"] = round(math.hypot(end[0] - target[0], end[1] - target[1]) * 1000, 1)
+    near_target = target is None or d["target_err_mm"] <= place_mm
+    if on_table and (upright_end or 0) > 0.95 and moved > 20 and in_band and near_target:
         return "success", d
     if end[2] - z0 > 0.010:
         return "still_held", d                       # put down, then picked up again and still holding
@@ -157,12 +163,14 @@ def run(a):
     path = f"{a.out}/{a.tag}.jsonl"
     open(path, "w").close()
     results = []
-    for i, (rep, (label, x, y, yaw)) in enumerate(trials):
+    for i, (rep, (label, x, y, yaw, tx, ty)) in enumerate(trials):
         look()
-        pv = ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=f"0:{x},{y},{yaw}")
-        res = call(set_par, SetParameters.Request(parameters=[Parameter(name="cubes", value=pv)]), "set_parameters")
-        if not res.results[0].successful:
-            raise SystemExit(f"world refused the cube pose: {res.results[0].reason}")
+        sv = lambda v: ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=v)   # noqa: E731
+        res = call(set_par, SetParameters.Request(parameters=[
+            Parameter(name="cubes", value=sv(f"0:{x},{y},{yaw}")),
+            Parameter(name="target", value=sv(f"{tx},{ty}" if a.target else ""))]), "set_parameters")
+        if not all(r.successful for r in res.results):
+            raise SystemExit(f"world refused the cube pose / target: {[r.reason for r in res.results]}")
         call(reset, Trigger.Request(), "~/reset")
         scene = json.loads(call(rand, Trigger.Request(), "~/randomize").message) if a.randomize else None
         time.sleep(1.0)
@@ -184,8 +192,9 @@ def run(a):
         with lock:
             pe, up = cube["p"], cube["up"]
         trk.append((a.seconds + 1.0, *pe, *tip()))
-        outcome, d = classify(trk, p0, up, a.near_mm, a.drop_mm)
-        row = dict(trial=i, repeat=rep, set=label, pose=[x, y, yaw], outcome=outcome, **d, **st)
+        outcome, d = classify(trk, p0, up, a.near_mm, a.drop_mm, (tx / 100, ty / 100) if a.target else None, a.place_mm)
+        row = dict(trial=i, repeat=rep, set=label, pose=[x, y, yaw], target=[tx, ty] if a.target else None,
+                   outcome=outcome, **d, **st)
         if scene:
             row["scene"] = scene
         results.append(row)
@@ -224,6 +233,11 @@ def report(tags, out):
             v = [r[key] for r in rows[t] if r.get(key) is not None]
             vals.append(f"{np.median(v):.0f}" if v and "median" in key else (f"{max(v):.0f}" if v else "-"))
         lines.append(f"| {name} | " + " | ".join(vals) + " |")
+    te = []
+    for t in tags:
+        v = [r["target_err_mm"] for r in rows[t] if r.get("target_err_mm") is not None and r["lifted_mm"] > 30]
+        te.append(f"{np.median(v):.0f}" if v else "-")
+    lines.append("| put-down distance to target, median mm | " + " | ".join(te) + " |")
     lines.append("| late ticks / trial (> 1/hz) | " + " | ".join(
         f"{np.mean([r['late_ticks'] for r in rows[t]]):.1f}" for t in tags) + " |")
     print("\n".join(lines), flush=True)
@@ -246,6 +260,8 @@ def main():
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--subset", choices=["all", "in", "out"], default="all")
     ap.add_argument("--randomize", action="store_true", help="call ~/randomize before each trial")
+    ap.add_argument("--target", action="store_true", help="show the green target disc; success needs the cube on it")
+    ap.add_argument("--place-mm", type=float, default=20.0, help="with --target: largest distance to the target")
     ap.add_argument("--near-mm", type=float, default=40.0, help="jaw tip this close to the cube centre = reached it")
     ap.add_argument("--drop-mm", type=float, default=45.0, help="jaw tip further at touchdown = dropped")
     ap.add_argument("--action-logs", action="store_true", help="per-trial jsonl of joints and actions")

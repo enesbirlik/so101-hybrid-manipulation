@@ -45,16 +45,32 @@ It also offers two services:
 
 - `~/reset` puts the cubes back. The `cubes` parameter can be changed at run time to new poses of the same
   cubes (`ros2 param set /so101_sim_world cubes "0:25,-10,30"`); the next `~/reset` uses them.
-- `~/randomize` changes the table colour, the light and the top camera pose.
+- `~/randomize` changes the table colour (wood, grey or white), the light, the arm's orange and the top
+  camera pose.
+
+Parameters besides `cubes`:
+
+- `target`: `x_cm,y_cm` of a green place-target disc that the cameras see and nothing touches (a paper
+  disc on the real table); `''` hides it. Settable at run time; also published in `sim/cubes` as `target`.
+- `top_camera` (`eye_x,eye_y,eye_z,at_x,at_y,at_z` in m), `top_fovy_deg`, `top_size` (`640x480`): where the
+  scene camera sits, to match a real camera.
+- `arm_color`: RGB of the printed parts. Default orange like the real arm (the URDF's yellow is replaced).
 
 ## Demos for a policy
 
 ```bash
-so101_record_demos 0 --episodes 150 --cameras "wrist,top=/top_camera/image_raw" \
-    --before-episode /so101_sim_world/randomize --session sim_v1
+SO101_FAST_PICK_DIR=~/so101_data/fast_pick_sim so101_record_demos 0 --episodes 200 \
+    --cameras "wrist,top=/top_camera/image_raw" --fast-args=--no-bias --sim-world /so101_sim_world \
+    --before-episode /so101_sim_world/randomize --on-lost /so101_sim_world/reset \
+    --task "pick up the cube and place it on the green target" --session sim_v4
 env -u PYTHONPATH ~/.venvs/lerobot/bin/python so101_policy/scripts/to_lerobot.py ~/so101_data/demos/raw/sim_v1 \
     --out ~/so101_data/demos/lerobot/so101_sim_v1 --repo-id local/so101_sim_v1
 ```
+
+`--sim-world` starts every episode from a random cube pose (yaw ±45°), shows the target disc at the
+sampled target and judges the placement by the ground truth. About 1 in 6 sim placements slides 3 cm
+away from the target in +x after the release (not seen on the real arm); those demos are marked failed
+and left out of the dataset.
 
 Training runs in the cloud: `so101_policy/notebooks/smolvla_finetune_colab.ipynb`.
 

@@ -22,7 +22,8 @@ Stops after 3 failed episodes in a row.
 In the MuJoCo world (so101_sim), with SO101_FAST_PICK_DIR=~/so101_data/fast_pick_sim so the arm's chain log
 stays clean, and --fast-args=--no-bias (the saved bias is the real arm's): --cameras "wrist,top=/top_camera/image_raw" adds the overhead view, and
 --before-episode /so101_sim_world/randomize changes light, table and camera placement before every episode
-(its answer goes into meta.json as `scene`).
+(its answer goes into meta.json as `scene`). --sim-world /so101_sim_world starts every episode from a fresh
+random cube pose (yaw +-45 deg) and shows the green target disc, so the policy can see where to place.
 """
 
 import argparse
@@ -63,6 +64,26 @@ def call_trigger(node, name, timeout=5.0):
         node.destroy_client(cli)
 
 
+def set_params(node, target_node, values: dict, timeout=5.0) -> bool:
+    """Set string parameters of another node -> True if all were accepted."""
+    from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+    from rcl_interfaces.srv import SetParameters
+    cli = node.create_client(SetParameters, f"{target_node}/set_parameters")
+    try:
+        if not cli.wait_for_service(timeout_sec=timeout):
+            return False
+        req = SetParameters.Request(parameters=[
+            Parameter(name=k, value=ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=v))
+            for k, v in values.items()])
+        fut = cli.call_async(req)
+        t0 = time.monotonic()
+        while not fut.done() and time.monotonic() - t0 < timeout:
+            time.sleep(0.01)
+        return fut.done() and all(r.successful for r in fut.result().results)
+    finally:
+        node.destroy_client(cli)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cube", help="cube number or cube_<k>")
@@ -79,6 +100,9 @@ def main():
     ap.add_argument("--fast-args", default="", help="extra arguments for so101_fast_pick (sim: --no-bias)")
     ap.add_argument("--on-lost", default="", help="std_srvs/Trigger service called when the cube is lost "
                     "(sim: /so101_sim_world/reset puts it back), instead of counting a failure")
+    ap.add_argument("--sim-world", default="", help="MuJoCo world node (e.g. /so101_sim_world): before every episode "
+                    "put the cube at a random pose of the place band (yaw +-45 deg) and show the green target "
+                    "disc at the sampled target, so the demo sees where to place")
     ap.add_argument("--before-episode", default="", help="std_srvs/Trigger service called before every episode "
                     "(e.g. /so101_sim_world/randomize); its message is stored in meta.json")
     a = ap.parse_args()
@@ -130,6 +154,17 @@ def main():
     for name, topic in cams.items():
         n.create_subscription(Image, topic, on_img(name), qos_profile_sensor_data)
     n.create_subscription(Detection3DArray, "/cubes/tracked", on_cubes, 10)
+    truth = {}
+
+    def on_truth(m):                     # sim ground truth, only with --sim-world
+        with lock:
+            for d in m.detections:
+                p = d.bbox.center.position
+                truth[d.id] = (p.x * 100, p.y * 100, p.z * 100,
+                               d.results[0].hypothesis.score if d.results else None)
+
+    if a.sim_world:
+        n.create_subscription(Detection3DArray, "/sim/cubes", on_truth, 10)
     ex = MultiThreadedExecutor(num_threads=3)
     ex.add_node(n)
     threading.Thread(target=ex.spin, daemon=True).start()
@@ -225,9 +260,21 @@ def main():
             # episode the cube stands where it was placed
             here = prev_place if prev_place is not None else cubes[cube][:2]
             others = [v[:2] for k, v in cubes.items() if k != cube]
+            start_yaw = None
+            if a.sim_world:
+                here = sample_target(rng, here, others, min_move_cm=0.0)
+                start_yaw = round(float(rng.uniform(-45, 45)), 1)
             target = sample_target(rng, here, others)
             if target is None:
                 raise SystemExit("no free target in the place band")
+            if a.sim_world:
+                k = cube.split("_")[1]
+                if not set_params(n, a.sim_world, {"cubes": f"{k}:{here[0]},{here[1]},{start_yaw}",
+                                                   "target": f"{target[0]},{target[1]}"}):
+                    raise SystemExit(f"{a.sim_world} refused the cube / target parameters")
+                if call_trigger(n, f"{a.sim_world}/reset") is None:
+                    raise SystemExit(f"{a.sim_world}/reset did not answer")
+                time.sleep(0.3)
             scene_info = None
             if a.before_episode:
                 scene_info = call_trigger(n, a.before_episode)
@@ -268,11 +315,21 @@ def main():
                 pass
             placed = fl.get("placed_seen_cm")
             err = None if placed is None else math.hypot(placed[0] - target[0], placed[1] - target[1]) * 10
+            placed_truth = None
+            if a.sim_world:                  # the world knows where the cube is: judge by that
+                with lock:
+                    tr = truth.get(cube)
+                if tr is not None:
+                    placed_truth = [round(tr[0], 1), round(tr[1], 1)]
+                    err = math.hypot(tr[0] - target[0], tr[1] - target[1]) * 10
+                    if tr[3] is not None and tr[3] < 0.95:          # toppled
+                        err = math.inf
             ok = last.startswith("OK") and (err is None or err <= a.max_err_mm)
-            meta = dict(episode=ep, cube=cube, start_cm=[round(here[0], 1), round(here[1], 1)],
+            meta = dict(episode=ep, cube=cube, start_cm=[round(here[0], 1), round(here[1], 1)], start_yaw_deg=start_yaw,
+                        target_shown=bool(a.sim_world),
                         target_cm=list(target), success=ok, chain=last, frames=nfr,
-                        duration_s=round(rec.rows[-1][0], 2), placed_seen_cm=placed,
-                        err_mm=None if err is None else round(err, 1), task=a.task,
+                        duration_s=round(rec.rows[-1][0], 2), placed_seen_cm=placed, placed_truth_cm=placed_truth,
+                        err_mm=None if err is None or math.isinf(err) else round(err, 1), task=a.task,
                         max_image_age_s=round(float(np.max([r[3] for r in rec.rows])), 3))
             if scene_info is not None:
                 meta["scene"] = scene_info
