@@ -98,6 +98,9 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--session", default=None, help="raw session folder name (default: timestamp)")
     ap.add_argument("--fast-args", default="", help="extra arguments for so101_fast_pick (sim: --no-bias)")
+    ap.add_argument("--max-fails", type=int, default=3,
+                    help="stop after this many failed episodes in a row (real arm: keep 3; sim: higher, "
+                         "the world resets the cube anyway)")
     ap.add_argument("--on-lost", default="", help="std_srvs/Trigger service called when the cube is lost "
                     "(sim: /so101_sim_world/reset puts it back), instead of counting a failure")
     ap.add_argument("--sim-world", default="", help="MuJoCo world node (e.g. /so101_sim_world): before every episode "
@@ -243,7 +246,7 @@ def main():
     ep, fails, saved_ok = 0, 0, 0
     prev_place = None
     try:
-        while ep < a.episodes and fails < 3:
+        while ep < a.episodes and fails < a.max_fails:
             with lock:
                 cubes = dict(latest["cubes"])
             if cube not in cubes:
