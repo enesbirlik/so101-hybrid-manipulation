@@ -9,9 +9,10 @@ so it stalls on a cube), steps the physics in real time and publishes what the r
     wrist_camera/image_raw/compressed   sensor_msgs/CompressedImage   640x360 fisheye JPEG, 15 Hz
     wrist_camera/image_raw              sensor_msgs/Image             the same frame uncompressed (demo recorder)
     wrist_camera/camera_info            sensor_msgs/CameraInfo
-    top_camera/image_raw[/compressed]   sensor_msgs/Image             fixed overhead pinhole view, 640x480
-                                                                      (scene.TOP_CAMERA; stand-in for the planned top camera)
-    sim/cubes                           vision_msgs/Detection3DArray  ground truth (id cube_<k>)
+    top_camera/image_raw[/compressed]   sensor_msgs/Image             fixed pinhole scene view (top_camera,
+                                                                      top_fovy_deg, top_size parameters)
+    sim/cubes                           vision_msgs/Detection3DArray  ground truth (id cube_<k>; "target" = the
+                                                                      place target disc, when shown)
     sim/blocked                         sensor_msgs/JointState        joints held back by contact (see below)
     ~/reset                             std_srvs/Trigger              cubes back to their start poses
     ~/randomize                         std_srvs/Trigger              new light, table colour and top camera pose
@@ -29,7 +30,8 @@ arm itself (the hand on the table) is not fed back yet.
 Run (ROS sourced, MuJoCo venv):
     MUJOCO_GL=egl ~/.venvs/mujoco/bin/python so101_sim/so101_sim/world_node.py \
         --ros-args -p cubes:="0:22,-5,10;1:26,4,-25"
-`cubes`: k:x_cm,y_cm[,yaw_deg] separated by ';'.
+`cubes`: k:x_cm,y_cm[,yaw_deg] separated by ';'; may change at run time (same cubes), applied by ~/reset.
+`target`: x_cm,y_cm of the green place target disc ('' hides it); may change at run time.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Pose
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from control_msgs.msg import JointTrajectoryControllerState
@@ -67,11 +70,27 @@ def parse_cubes(text: str) -> list[scene.Cube]:
     return cubes
 
 
+def parse_target(text: str):
+    """'x_cm,y_cm' -> (x, y) in m; '' -> None (no target shown)."""
+    if not text.strip():
+        return None
+    x, y = (float(v) for v in text.split(","))
+    return (x / 100, y / 100)
+
+
 class World(Node):
     def __init__(self):
         super().__init__("so101_sim_world")
         dp = self.declare_parameter
         self.cubes = parse_cubes(dp("cubes", "0:22,-5,10;1:26,4,-25").value)
+        self.target_xy = parse_target(dp("target", "").value)
+        # top camera: "eye_x,eye_y,eye_z,at_x,at_y,at_z" in m (base_link), vertical fov, image size
+        tc = dp("top_camera", ",".join(str(v) for v in scene.TOP_CAMERA[0] + scene.TOP_CAMERA[1])).value
+        v = [float(x) for x in tc.split(",")]
+        self.top_camera = (tuple(v[:3]), tuple(v[3:6]))
+        self.top_fovy = float(dp("top_fovy_deg", 60.0).value)
+        self.top_w, self.top_h = (int(x) for x in dp("top_size", "640x480").value.split("x"))
+        self.arm_rgb = [float(x) for x in dp("arm_color", ",".join(str(v) for v in scene.ARM_RGB)).value.split(",")]
         self.fps = float(dp("fps", 15.0).value)
         self.frame_id = dp("frame_id", "wrist_camera_optical_frame").value
         self.jpeg_quality = int(dp("jpeg_quality", 80).value)
@@ -101,6 +120,7 @@ class World(Node):
         self.pub_truth = self.create_publisher(Detection3DArray, "sim/cubes", 10)
         self.create_service(Trigger, "~/reset", self.on_reset)
         self.create_service(Trigger, "~/randomize", self.on_randomize)
+        self.add_on_set_parameters_callback(self.on_params)
         self.rng = np.random.default_rng(int(dp("seed", 0).value) or None)
         self.get_logger().info("waiting for robot_description ...")
 
@@ -108,12 +128,15 @@ class World(Node):
         if self.sim is not None:
             return
         t0 = time.monotonic()
-        model, info = scene.build(scene.resolve_packages(msg.data), self.cubes, self.hand_eye)
+        model, info = scene.build(scene.resolve_packages(msg.data), self.cubes, self.hand_eye,
+                                  top_camera=self.top_camera, top_fovy_deg=self.top_fovy)
         self.sim = scene.Sim(model)
+        self.printed = scene.paint_arm(model, self.arm_rgb)
+        self.sim.set_target(self.target_xy)
         K, D, size = camera.load_fisheye(self.calib)
         self.cam = camera.FisheyeCamera(model, K, D, size)
         self.info = self.camera_info(K, D, size)
-        self.top = mujoco.Renderer(model, 480, 640)
+        self.top = mujoco.Renderer(model, self.top_h, self.top_w)
         self.start_q = None
         self.last = time.monotonic()
         self.create_timer(0.01, self.tick)
@@ -225,6 +248,13 @@ class World(Node):
             h.pose.pose = pose
             d.results.append(h)
             out.detections.append(d)
+        if self.target_xy is not None:                       # the place target disc, id "target"
+            d = Detection3D()
+            d.header = out.header
+            d.id = "target"
+            d.bbox.center.position.x, d.bbox.center.position.y = self.target_xy
+            d.bbox.size.x = d.bbox.size.y = 2 * scene.TARGET_RADIUS
+            out.detections.append(d)
         self.pub_truth.publish(out)
 
     def on_randomize(self, req, resp):
@@ -238,8 +268,10 @@ class World(Node):
             self.nominal = dict(light_diffuse=m.light_diffuse.copy(), light_pos=m.light_pos.copy(),
                                 cam_pos=m.cam_pos[m.camera("top").id].copy(), cam_quat=m.cam_quat[m.camera("top").id].copy())
         out = {}
-        # table: wood to grey, brighter or darker
-        base = np.array([0.55, 0.45, 0.35]) if r.random() < 0.6 else np.full(3, r.uniform(0.3, 0.8))
+        # table: wood, grey or white (the real arm's table is covered with white paper), brighter or darker
+        u = r.random()
+        base = (np.array([0.55, 0.45, 0.35]) if u < 0.4 else np.full(3, r.uniform(0.3, 0.8)) if u < 0.7
+                else np.full(3, r.uniform(0.85, 0.97)))
         rgb = np.clip(base * r.uniform(0.7, 1.3) + r.normal(0, 0.04, 3), 0.05, 1.0)
         for g in range(m.ngeom):
             if m.body(m.geom_bodyid[g]).name == "table":
@@ -250,6 +282,10 @@ class World(Node):
         m.light_diffuse[:] = self.nominal["light_diffuse"] * k
         m.light_pos[:] = self.nominal["light_pos"] + r.normal(0, 0.15, self.nominal["light_pos"].shape)
         out["light_gain"] = round(float(k), 3)
+        # arm plastic: the same orange, a little lighter or darker and warmer or cooler
+        rgb = np.clip(np.asarray(self.arm_rgb) * r.uniform(0.85, 1.15) + r.normal(0, 0.03, 3), 0.0, 1.0)
+        scene.paint_arm(m, rgb, self.printed)
+        out["arm_rgb"] = [round(float(v), 3) for v in rgb]
         # top camera: a few cm and degrees off its nominal place (it will not be mounted exactly there)
         c = m.camera("top").id
         eye = self.nominal["cam_pos"] + r.normal(0, 0.02, 3)
@@ -261,6 +297,30 @@ class World(Node):
         out["top_eye"] = [round(float(v), 3) for v in eye]
         resp.success, resp.message = True, json.dumps(out)
         return resp
+
+    def on_params(self, params):
+        """`cubes` may change at run time to new poses of the same cubes; ~/reset then puts them there."""
+        for p in params:
+            if p.name == "target":
+                try:
+                    xy = parse_target(p.value)
+                except ValueError as e:
+                    return SetParametersResult(successful=False, reason=f"bad target: {e}")
+                self.target_xy = xy
+                if self.sim is not None:
+                    self.sim.set_target(xy)
+                continue
+            if p.name != "cubes":
+                continue
+            try:
+                new = parse_cubes(p.value)
+            except (ValueError, IndexError) as e:
+                return SetParametersResult(successful=False, reason=f"bad cubes: {e}")
+            if sorted(c.k for c in new) != sorted(c.k for c in self.cubes):
+                return SetParametersResult(successful=False, reason="the world has cubes "
+                                           + ",".join(str(c.k) for c in self.cubes) + "; only their poses can change")
+            self.cubes = new
+        return SetParametersResult(successful=True)
 
     def on_reset(self, req, resp):
         if self.sim is None:

@@ -43,6 +43,12 @@ HIDDEN_FROM_CAMERA = 5   # geom group the wrist camera does not render
 # fixed overhead camera (eye, look-at point in base_link, m): a stand-in for the planned top camera,
 # in front of the arm, looking back and down at the workspace (base at the top of the image)
 TOP_CAMERA = ((0.58, -0.04, 0.42), (0.20, -0.04, 0.0))
+TARGET_RADIUS = 0.022          # m, the place target disc (a 30 mm cube covers most of it)
+TARGET_HIDDEN_Z = -0.5
+# the URDF's "3d_printed" yellow; the real arm is printed in orange: RGB ratios from the C270 view of it
+# (2026-12-15, median of the orange pixels 0.42/0.22/0.12) at a brightness that renders alike
+URDF_PRINTED_RGB = (1.0, 0.82, 0.12)
+ARM_RGB = (0.92, 0.49, 0.25)
 # Jaw/cube friction. It sets where the squeezed cube settles and with it the stall angle: 1.0 -> 12.3 deg,
 # 0.7 -> 13.3, 0.5 -> 13.8, against 11.6-12.9 measured on the arm (and gripper_offset_deg is fitted at 1.0).
 # 0.5 also moved sim placements +7 mm (bench 9 mm median vs 2.9 at 1.0, arm 4.4-5.4). At 1.0 the opening
@@ -219,6 +225,14 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         g.friction = [JAW_FRICTION, 0.005, 0.0001]
         g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in
 
+    # place target: a flat green disc the cameras see and nothing touches (a paper disc on the real table);
+    # a mocap body, moved by Sim.set_target, parked under the table while unused
+    tb = spec.worldbody.add_body(name="target", mocap=True, pos=[0, 0, TARGET_HIDDEN_Z])
+    tb.add_geom(name="target", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[TARGET_RADIUS, 0.0005, 0],
+                rgba=[0.1, 0.75, 0.2, 1], contype=0, conaffinity=0)
+    tb.add_geom(name="target_ring", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[TARGET_RADIUS + 0.004, 0.0004, 0],
+                pos=[0, 0, -0.0002], rgba=[0.05, 0.05, 0.05, 1], contype=0, conaffinity=0)
+
     # wrist camera: OpenCV optical frame (x right, y down, z forward) -> MuJoCo camera (x right, y up, looks -z)
     t, r = hand_eye["translation"], hand_eye["rotation"]
     R_opt = np.zeros(9)
@@ -234,6 +248,18 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
     model = spec.compile()
     info = {"split_collision": split, "cubes": [c.name for c in cubes], "table_z": table_z}
     return model, info
+
+
+def printed_geoms(model: mujoco.MjModel) -> np.ndarray:
+    """Ids of the geoms in the URDF's 3D-printed colour (the arm's plastic parts)."""
+    return np.nonzero(np.all(np.abs(model.geom_rgba[:, :3] - URDF_PRINTED_RGB) < 0.02, axis=1))[0]
+
+
+def paint_arm(model: mujoco.MjModel, rgb, ids=None):
+    """Recolour the 3D-printed parts (ids from printed_geoms, taken before the first paint)."""
+    ids = printed_geoms(model) if ids is None else ids
+    model.geom_rgba[ids, :3] = rgb
+    return ids
 
 
 class Sim:
@@ -265,6 +291,12 @@ class Sim:
     def step(self, seconds: float):
         for _ in range(max(1, int(round(seconds / self.m.opt.timestep)))):
             mujoco.mj_step(self.m, self.d)
+
+    def set_target(self, xy=None, table_z: float = 0.0):
+        """Show the place target disc at xy (m, base_link), or hide it with None."""
+        mid = self.m.body_mocapid[self.m.body("target").id]
+        self.d.mocap_pos[mid] = [0, 0, TARGET_HIDDEN_Z] if xy is None else [xy[0], xy[1], table_z + 0.0006]
+        mujoco.mj_forward(self.m, self.d)
 
     def cube_pose(self, name: str):
         """(xyz, yaw about z, tilt from upright [rad]) of a cube in base_link (= the MuJoCo world)."""

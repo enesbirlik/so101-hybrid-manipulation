@@ -35,6 +35,29 @@ Pilot (2026-12-12): 3 of 3 episodes successful, 6.4–7.0 s, ~100 frames each. T
 
 Datasets and checkpoints are not committed to this repo.
 
+## Run and evaluate a policy in sim
+
+Mock stack with `sim_servo:=true` and `world_node.py` with one cube on `ROS_DOMAIN_ID=42` (`so101_sim/README.md`),
+then, with ROS sourced, in the LeRobot venv:
+
+```bash
+# watch the actions first, nothing is sent
+~/.venvs/lerobot/bin/python so101_policy/scripts/run_policy.py --policy <pretrained_model> --dry-run --seconds 5
+# success rate on 16 fixed cube poses (10 inside the demos' range, 6 just outside) x 2 repeats
+~/.venvs/lerobot/bin/python so101_policy/scripts/eval_policy_sim.py --policy <pretrained_model> --tag <name>
+python3 so101_policy/scripts/eval_policy_sim.py --report <name> <other name>
+```
+
+- **Units:** the datasets are in degrees; `run_policy.py --units deg` (default) converts both ways.
+- **Camera names:** a SmolVLA fine-tuned from `smolvla_base` sees `top` as `camera1` and `wrist` as `camera2`
+  (the default `--rename-map`). A policy trained on the dataset's own names (ACT) needs `--rename-map '{}'`.
+- **Chunks:** `select_action` keeps the policy's queue (ACT `n_action_steps`, SmolVLA 50) and runs the network
+  only when it is empty; the arm holds the last target meanwhile.
+- **Scoring:** from `/sim/cubes` and the jaw tip in TF, each trial is `success`, `no_approach`, `no_grasp`,
+  `dropped`, `still_held` or `misplaced`. The demos carry no target in the observation, so a put-down is
+  judged by being upright, inside the place band and away from the start, not by distance to a target.
+- **Output:** `~/so101_data/eval/<tag>.jsonl`, with `--action-logs` also per-trial joints and actions.
+
 ## Next
 
 - A fixed top camera (SmolVLA expects a scene view next to the wrist view).
