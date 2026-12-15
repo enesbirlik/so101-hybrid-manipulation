@@ -46,6 +46,7 @@ import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Pose
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from control_msgs.msg import JointTrajectoryControllerState
@@ -101,6 +102,7 @@ class World(Node):
         self.pub_truth = self.create_publisher(Detection3DArray, "sim/cubes", 10)
         self.create_service(Trigger, "~/reset", self.on_reset)
         self.create_service(Trigger, "~/randomize", self.on_randomize)
+        self.add_on_set_parameters_callback(self.on_params)
         self.rng = np.random.default_rng(int(dp("seed", 0).value) or None)
         self.get_logger().info("waiting for robot_description ...")
 
@@ -261,6 +263,21 @@ class World(Node):
         out["top_eye"] = [round(float(v), 3) for v in eye]
         resp.success, resp.message = True, json.dumps(out)
         return resp
+
+    def on_params(self, params):
+        """`cubes` may change at run time to new poses of the same cubes; ~/reset then puts them there."""
+        for p in params:
+            if p.name != "cubes":
+                continue
+            try:
+                new = parse_cubes(p.value)
+            except (ValueError, IndexError) as e:
+                return SetParametersResult(successful=False, reason=f"bad cubes: {e}")
+            if sorted(c.k for c in new) != sorted(c.k for c in self.cubes):
+                return SetParametersResult(successful=False, reason="the world has cubes "
+                                           + ",".join(str(c.k) for c in self.cubes) + "; only their poses can change")
+            self.cubes = new
+        return SetParametersResult(successful=True)
 
     def on_reset(self, req, resp):
         if self.sim is None:

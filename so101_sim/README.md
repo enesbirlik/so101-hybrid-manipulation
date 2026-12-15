@@ -43,7 +43,8 @@ so101_bench fast 0 --out-dir ~/so101_data/bench_sim
 
 It also offers two services:
 
-- `~/reset` puts the cubes back.
+- `~/reset` puts the cubes back. The `cubes` parameter can be changed at run time to new poses of the same
+  cubes (`ros2 param set /so101_sim_world cubes "0:25,-10,30"`); the next `~/reset` uses them.
 - `~/randomize` changes the table colour, the light and the top camera pose.
 
 ## Demos for a policy
