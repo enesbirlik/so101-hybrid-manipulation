@@ -56,11 +56,17 @@ ARM_RGB = (0.92, 0.49, 0.25)
 JAW_FRICTION = 1.0
 COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
 MARKER_DICT = cv2.aruco.DICT_4X4_50
+# wooden cubes (so101_perception config/cubes_wood_tags.yaml, tools/make_cube_stickers.py): one sticker id per
+# cube on all six faces, the cube number IS the id (50..64); 20 mm marker in a 26 mm white sticker
+TAG_DICT = cv2.aruco.DICT_4X4_100
+TAG_STICKER = 0.026
+WOOD_RGB = (0.80, 0.66, 0.48)
+WOOD_MASS = 0.014            # kg, a 30 mm pine cube
 
 
 @dataclass
 class Cube:
-    k: int                    # cube number: marker ids 6k .. 6k+5
+    k: int                    # cube number: paper marker ids 6k .. 6k+5; tag: the sticker id (50..64)
     x: float                  # centre in base_link [m]
     y: float
     yaw: float = 0.0          # rad
@@ -68,6 +74,7 @@ class Cube:
     marker: float = 0.022     # side of the black square, m
     mass: float = 0.008       # kg (folded paper)
     z: float | None = None    # centre height; None = resting on the table
+    style: str = "paper"      # "paper" (coloured, 6 ids) or "tag" (wood, one sticker id on every face)
 
     @property
     def name(self):
@@ -100,6 +107,27 @@ def _with_compiler(urdf: str) -> str:
     """Keep fixed links as bodies (the camera sits on gripper_link, the tip frame is needed)."""
     tag = '<mujoco><compiler fusestatic="false" discardvisual="false" balanceinertia="true"/></mujoco>'
     return re.sub(r"(<robot[^>]*>)", r"\1" + tag, urdf, count=1)
+
+
+def tag_face_texture(k: int, size: int = 256, edge: float = 0.030, marker: float = 0.020,
+                     sticker: float = TAG_STICKER, wood=WOOD_RGB) -> np.ndarray:
+    """Cube-texture grid of a wooden cube: sticker id k on all six faces, each turned by its own
+    quarter turn as the stickers on the real cubes are."""
+    dictionary = cv2.aruco.getPredefinedDictionary(TAG_DICT)
+    grid = np.zeros((3 * size, 4 * size, 3), np.uint8)
+    cells = [(0, 1), (1, 0), (1, 1), (1, 2), (1, 3), (2, 1)]
+    side, st = int(round(size * marker / edge)), int(round(size * sticker / edge))
+    rng = np.random.default_rng(k)
+    for r, c in cells:
+        face = np.empty((size, size, 3), np.uint8)
+        face[:] = np.clip(np.array(wood) * 255 + rng.normal(0, 6, (size, size, 1)), 0, 255)   # a little grain
+        o = (size - st) // 2
+        face[o:o + st, o:o + st] = 245
+        m = np.rot90(cv2.aruco.generateImageMarker(dictionary, k, side, borderBits=1), int(rng.integers(4)))
+        o = (size - side) // 2
+        face[o:o + side, o:o + side] = m[:, :, None]
+        grid[r * size:(r + 1) * size, c * size:(c + 1) * size] = face
+    return grid
 
 
 def face_texture(k: int, size: int = 256, edge: float = 0.030, marker: float = 0.022) -> np.ndarray:
@@ -201,16 +229,18 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         a.forcerange = [-f, f]
 
     # light, and a floor below the table so no view ends in black
-    spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, -0.75],
+    spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, -0.75],
                             rgba=[0.35, 0.35, 0.38, 1], contype=0, conaffinity=0)
     spec.worldbody.add_light(pos=[0.2, 0.0, 1.2], dir=[0, 0, -1], diffuse=[0.8, 0.8, 0.8])
     spec.worldbody.add_light(pos=[-0.3, 0.4, 0.8], dir=[0.5, -0.5, -1], diffuse=[0.3, 0.3, 0.3])
 
     os.makedirs(cache / "textures", exist_ok=True)
     for c in cubes:
-        png = cache / "textures" / f"cube_{c.k}.png"
+        png = cache / "textures" / (f"cube_{c.k}.png" if c.style == "paper" else f"tag_{c.k}.png")
         if not png.exists():
-            cv2.imwrite(str(png), cv2.cvtColor(face_texture(c.k, edge=c.edge, marker=c.marker), cv2.COLOR_RGB2BGR))
+            tex = (face_texture(c.k, edge=c.edge, marker=c.marker) if c.style == "paper"
+                   else tag_face_texture(c.k, edge=c.edge))
+            cv2.imwrite(str(png), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
         tex = spec.add_texture(name=f"tex_{c.name}", type=mujoco.mjtTexture.mjTEXTURE_CUBE, file=str(png),
                                gridsize=[3, 4], gridlayout=".U..LFRB.D..")
         mat = spec.add_material(name=f"mat_{c.name}")
@@ -220,7 +250,8 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         z = table_z + c.edge / 2 if c.z is None else c.z
         b = spec.worldbody.add_body(name=c.name, pos=[c.x, c.y, z], quat=[math.cos(c.yaw / 2), 0, 0, math.sin(c.yaw / 2)])
         b.add_freejoint(name=c.name)
-        g = b.add_geom(name=c.name, type=mujoco.mjtGeom.mjGEOM_BOX, size=[c.edge / 2] * 3, mass=c.mass, material=mat.name)
+        g = b.add_geom(name=c.name, type=mujoco.mjtGeom.mjGEOM_BOX, size=[c.edge / 2] * 3,
+                       mass=c.mass if c.style == "paper" else WOOD_MASS, material=mat.name)
         g.contype, g.conaffinity, g.condim = 1, 3, 4
         g.friction = [JAW_FRICTION, 0.005, 0.0001]
         g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in

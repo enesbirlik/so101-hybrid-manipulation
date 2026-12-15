@@ -53,7 +53,13 @@ Parameters besides `cubes`:
 - `target`: `x_cm,y_cm` of a green place-target disc that the cameras see and nothing touches (a paper
   disc on the real table); `''` hides it. Settable at run time; also published in `sim/cubes` as `target`.
 - `top_camera` (`eye_x,eye_y,eye_z,at_x,at_y,at_z` in m), `top_fovy_deg`, `top_size` (`640x480`): where the
-  scene camera sits, to match a real camera.
+  scene camera sits, to match a real camera; `top_roll_deg` turns it about its axis.
+- `top_camera_file`: a calibration yaml such as `so101_perception/config/top_camera.yaml` (written by
+  `top_camera_calib.py`); its `sim` section sets the four values above to the real C270.
+- `cube_style`: `paper` (default, printed DICT_4X4_50 cubes) or `tag` (wooden cubes with one white-edged
+  DICT_4X4_100 sticker per face, ids 50-64, like the real tag cubes).
+- `~/randomize` also changes the arm orange, the table (wood / grey / white), the floor colour and jitters
+  the top camera by about 2 cm and 1.5 deg.
 - `arm_color`: RGB of the printed parts. Default orange like the real arm (the URDF's yellow is replaced).
 
 ## Demos for a policy
