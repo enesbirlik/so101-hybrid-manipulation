@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <tuple>
 
 #include <imgui.h>
 #include <implot.h>
@@ -75,7 +76,8 @@ int main(int argc, char ** argv)
   io.IniFilename = ini.c_str();
   sd::Layout layout;
   auto view = std::make_unique<sd::RobotView>();
-  auto camera = std::make_unique<sd::CameraView>();
+  auto camera = std::make_unique<sd::CameraView>(sd::FEED_WRIST, sd::WIN_CAMERA);
+  auto top_camera = std::make_unique<sd::CameraView>(sd::FEED_TOP, sd::WIN_TOP_CAMERA);
 
   using Clock = std::chrono::steady_clock;
   const auto ms_since = [](Clock::time_point t) {
@@ -103,14 +105,16 @@ int main(int argc, char ** argv)
       view->draw(state, tasks, open);
       state.perf.add_view(ms_since(view_start));   // GUI thread only, no lock
     }
+    for (auto & [feed, win, view] : {std::tuple{sd::FEED_WRIST, sd::WIN_CAMERA, camera.get()},
+        std::tuple{sd::FEED_TOP, sd::WIN_TOP_CAMERA, top_camera.get()}})
     {
-      bool * open = layout.open(sd::WIN_CAMERA);
+      bool * open = layout.open(win);
       {
         std::lock_guard<std::mutex> lock(state.mutex);
-        state.camera_shown = *open;
+        state.feeds[feed].shown = *open;
       }
       if (*open) {
-        camera->draw(state, open);
+        view->draw(state, open);
       }
     }
     if (bool * open = layout.open(sd::WIN_TASKS); *open) {
@@ -148,6 +152,7 @@ int main(int argc, char ** argv)
 
   view.reset();   // GPU resources go before the window
   camera.reset();
+  top_camera.reset();
   ImPlot::DestroyContext();
   rlImGuiShutdown();
   CloseWindow();

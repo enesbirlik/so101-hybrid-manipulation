@@ -28,7 +28,8 @@ Layout::Layout()
     {WIN_TASK_LOG, ImGuiKey_F4, true},
     {WIN_JOINTS, ImGuiKey_F5, true},
     {WIN_PLOTS, ImGuiKey_F6, true},
-    {WIN_QUEUE, ImGuiKey_F7, true}}
+    {WIN_QUEUE, ImGuiKey_F7, true},
+    {WIN_TOP_CAMERA, ImGuiKey_F8, true}}
 {
   // "[Dashboard][Panels]" section in imgui.ini: one "NAME=0|1" line per panel
   ImGuiSettingsHandler handler;
@@ -118,7 +119,8 @@ void Layout::menu_bar()
 }
 
 // The dock space fills the window between the menu and the status bar. Without a saved layout
-// (first run, or "Reset layout"): 3D view top left; camera, tasks and the task log on the right;
+// (first run, or "Reset layout"): 3D view top left; wrist and top camera side by side, tasks and the
+// task log on the right;
 // joints and plots along the bottom.
 void Layout::dock_space(float status_bar_height)
 {
@@ -131,6 +133,16 @@ void Layout::dock_space(float status_bar_height)
     ImGuiWindowFlags_NoNav);
   ImGui::PopStyleVar();
   const ImGuiID id = ImGui::GetID("main_dock");
+  // a layout saved before the TOP CAMERA panel existed shows it floating: rebuild the default layout
+  // (both cameras side by side) once, as "Reset layout" does
+  if (!top_camera_checked_) {
+    ImGuiWindow * cam = ImGui::FindWindowByName(WIN_CAMERA);
+    ImGuiWindow * top = ImGui::FindWindowByName(WIN_TOP_CAMERA);
+    if (cam != nullptr && top != nullptr) {
+      top_camera_checked_ = true;
+      reset_ = reset_ || (cam->DockId != 0 && top->DockId == 0);
+    }
+  }
   if (reset_) {
     ImGui::DockBuilderRemoveNode(id);
     for (auto & p : panels_) {
@@ -144,14 +156,16 @@ void Layout::dock_space(float status_bar_height)
     // The node on the far side of each split keeps the "central" flag, and a central node stays
     // even when empty: split so that the 3D view ends up central, and every other panel can be
     // closed without leaving a hole.
-    ImGuiID top, bottom, left, right, camera, below_camera, tasks, log, joints, plots;
+    ImGuiID top, bottom, left, right, camera, below_camera, tasks, log, joints, plots, wrist_cam, top_cam;
     ImGui::DockBuilderSplitNode(id, ImGuiDir_Down, 0.34f, &bottom, &top);
     ImGui::DockBuilderSplitNode(top, ImGuiDir_Right, 0.44f, &right, &left);
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.40f, &camera, &below_camera);
     ImGui::DockBuilderSplitNode(below_camera, ImGuiDir_Up, 0.7f, &tasks, &log);
+    ImGui::DockBuilderSplitNode(camera, ImGuiDir_Left, 0.5f, &wrist_cam, &top_cam);
     ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.56f, &joints, &plots);
     ImGui::DockBuilderDockWindow(WIN_VIEW, left);
-    ImGui::DockBuilderDockWindow(WIN_CAMERA, camera);
+    ImGui::DockBuilderDockWindow(WIN_CAMERA, wrist_cam);
+    ImGui::DockBuilderDockWindow(WIN_TOP_CAMERA, top_cam);
     ImGui::DockBuilderDockWindow(WIN_TASKS, tasks);
     ImGui::DockBuilderDockWindow(WIN_TASK_LOG, log);
     ImGui::DockBuilderDockWindow(WIN_QUEUE, log);

@@ -34,6 +34,16 @@ ros2 launch so101_moveit_config demo.launch.py camera:=true   # the same, inside
 | `config/wrist_camera_fisheye.yaml` | Intrinsics, equidistant (fisheye) model, 1280×720 ([tools](../tools/README.md#so101_camera_calibpy)) |
 | `config/wrist_camera_hand_eye.yaml` | `gripper_link` → `wrist_camera_optical_frame`, from the kinematic calibration |
 
+## Top camera
+
+```bash
+ros2 launch so101_perception top_camera.launch.py [device:=/dev/v4l/by-id/...]
+ros2 launch so101_moveit_config demo.launch.py camera:=true top_camera:=true   # inside the MoveIt demo
+```
+
+- A fixed USB webcam beside the arm (now a Logitech C270, mounted at the front left, low). It runs the same node as the wrist camera with its topics renamed: `/top_camera/image_raw[/compressed]`, 640×360 at 15 fps, not turned (`rotate_180:=false`).
+- Not calibrated yet: no `camera_info`, no TF frame. It is for viewing (dashboard **TOP CAMERA** panel) and for demos (`so101_record_demos --cameras "wrist,top=/top_camera/image_raw"`).
+
 ## ArUco cubes
 
 ```bash

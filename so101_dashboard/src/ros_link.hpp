@@ -84,6 +84,20 @@ struct CameraFrame
   uint64_t version = 0;
 };
 
+// One camera panel's image stream: the topic it shows, its newest frame and rate.
+struct ImageFeed
+{
+  std::string topic;           // chosen in the panel; empty = the preferred one once it appears
+  bool shown = true;           // panel closed: no subscription, no decoding
+  CameraFrame frame;
+  RateMeter rate;
+};
+
+// The camera panels: CAMERA (wrist camera by default) and TOP CAMERA (the fixed scene camera).
+constexpr int FEED_WRIST = 0, FEED_TOP = 1, N_FEEDS = 2;
+constexpr const char * FEED_PREFERRED[N_FEEDS] = {"/wrist_camera/image_raw/compressed",
+  "/top_camera/image_raw/compressed"};
+
 // A LINE_LIST marker (the camera field of view): point pairs in `frame`.
 struct LineMarker
 {
@@ -254,10 +268,7 @@ struct State
   tf2_ros::Buffer * tf = nullptr;      // thread-safe on its own, no mutex needed
 
   std::vector<std::string> image_topics;   // every sensor_msgs/CompressedImage topic
-  std::string image_topic;                 // the one to show, chosen in the camera panel
-  bool camera_shown = true;                // panel closed: no subscription, no decoding
-  CameraFrame frame;
-  RateMeter image_rate;
+  std::array<ImageFeed, N_FEEDS> feeds;   // FEED_WRIST, FEED_TOP
   LineMarker fov;
   std::map<int, CubeMarker> cubes;     // by cube index
   std::map<int, TrackedCube> tracked;  // by cube index, the last /cubes/tracked
@@ -287,7 +298,7 @@ public:
 private:
   void on_joint_states(const sensor_msgs::msg::JointState & msg);
   void on_dynamic_joint_states(const control_msgs::msg::DynamicJointState & msg);
-  void on_image(const sensor_msgs::msg::CompressedImage & msg);
+  void on_image(const sensor_msgs::msg::CompressedImage & msg, int feed);
   void on_tracked(const vision_msgs::msg::Detection3DArray & msg);
   void on_pick_state(const std_msgs::msg::String & msg);
   // Lists image topics and follows the camera panel's choice.
@@ -297,8 +308,8 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_states_sub_;
   rclcpp::Subscription<control_msgs::msg::DynamicJointState>::SharedPtr dynamic_joint_states_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr description_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr image_sub_;
-  std::string subscribed_image_topic_;
+  std::array<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr, N_FEEDS> image_sub_;
+  std::array<std::string, N_FEEDS> subscribed_image_topic_;
   rclcpp::Subscription<visualization_msgs::msg::Marker>::SharedPtr fov_sub_;
   rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr cubes_sub_;
   rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr tracked_sub_;
