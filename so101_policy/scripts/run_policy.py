@@ -54,6 +54,10 @@ def add_policy_args(ap):
     ap.add_argument("--max-step-deg", type=float, default=4.0, help="largest change per action and joint")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--units", choices=["deg", "rad"], default="deg", help="joint units of the training dataset")
+    ap.add_argument("--grip-min-deg", type=float, default=None,
+                    help="never command the gripper below this (real arm: object width floor, 30 mm cube ~11.5)")
+    ap.add_argument("--max-age-s", type=float, default=0.5,
+                    help="stop (hold) when joint states or an image are older than this")
 
 
 def queue_len(policy):
@@ -97,7 +101,7 @@ class Runner:
         self.missing_cams = sorted(expected - given)
 
         self.lock = threading.Lock()
-        self.latest = {"q": None, "img": {}}
+        self.latest = {"q": None, "img": {}, "t_q": 0.0, "t_img": {}}
         self.node = node
         node.create_subscription(JointState, "/joint_states", self.on_js, 20)
         for name, topic in self.cams.items():
@@ -110,6 +114,7 @@ class Runner:
         if all(j in d for j in JOINTS):
             with self.lock:
                 self.latest["q"] = np.array([d[j] for j in JOINTS], np.float32)
+                self.latest["t_q"] = time.monotonic()
 
     def on_img(self, name):
         def cb(m):
@@ -118,6 +123,7 @@ class Runner:
             img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, 3)
             with self.lock:
                 self.latest["img"][name] = img[:, :, ::-1].copy() if m.encoding == "bgr8" else img.copy()   # RGB
+                self.latest["t_img"][name] = time.monotonic()
         return cb
 
     def wait_ready(self, timeout=10.0):
@@ -150,6 +156,8 @@ class Runner:
         period = 1.0 / a.hz
         step_max = math.radians(a.max_step_deg)
         lo = np.array([LIMITS[j][0] for j in JOINTS], np.float32)
+        if a.grip_min_deg is not None:
+            lo[5] = max(lo[5], math.radians(a.grip_min_deg))
         hi = np.array([LIMITS[j][1] for j in JOINTS], np.float32)
         logf = open(os.path.expanduser(log), "a") if log else None
         self.policy.reset()
@@ -160,8 +168,15 @@ class Runner:
                 tick = time.monotonic()
                 with self.lock:
                     q = self.latest["q"].copy()
+                    now = time.monotonic()
+                    ages = {"joints": now - self.latest["t_q"],
+                            **{c: now - self.latest["t_img"].get(c, 0.0) for c in self.cams}}
                     obs = {f"observation.images.{c}": self.latest["img"][c] for c in self.cams}
                 obs["observation.state"] = np.degrees(q).astype(np.float32) if a.units == "deg" else q
+                stale = {k: round(v, 2) for k, v in ages.items() if v > a.max_age_s}
+                if stale:
+                    print(f"STOP: stale inputs {stale} s", flush=True)
+                    break
                 refill = queue_len(self.policy) in (0, None)
                 ti = time.monotonic()
                 act = predict_action(obs, self.policy, self.device, self.pre, self.post, use_amp=False,
