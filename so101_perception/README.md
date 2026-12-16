@@ -34,6 +34,24 @@ ros2 launch so101_moveit_config demo.launch.py camera:=true   # the same, inside
 | `config/wrist_camera_fisheye.yaml` | Intrinsics, equidistant (fisheye) model, 1280×720 ([tools](../tools/README.md#so101_camera_calibpy)) |
 | `config/wrist_camera_hand_eye.yaml` | `gripper_link` → `wrist_camera_optical_frame`, from the kinematic calibration |
 
+## Top camera
+
+```bash
+ros2 launch so101_perception top_camera.launch.py [device:=/dev/v4l/by-id/...]
+ros2 launch so101_moveit_config demo.launch.py camera:=true top_camera:=true   # inside the MoveIt demo
+```
+
+- A fixed USB webcam beside the arm (now a Logitech C270, mounted at the front left, low). It runs the same node as the wrist camera with its topics renamed: `/top_camera/image_raw[/compressed]`, 640×360 at 15 fps, not turned (`rotate_180:=false`).
+- For viewing (dashboard **TOP CAMERA** panel) and for demos (`so101_record_demos --cameras "wrist,top=/top_camera/image_raw"`).
+- **Calibration:** `python3 so101_perception/scripts/top_camera_calib.py --scan [--overlay]`, with the real stack and the top camera running, the cubes on the table and the arm at LOOK.
+  - `--scan` turns only the base at the LOOK height, so the wrist camera tracks every cube.
+  - The ArUco stickers the top camera sees are matched to those tracked cubes. The solver picks each marker's face and quarter turn, drops markers that fit badly, and sweeps the focal length.
+  - It writes `config/top_camera.yaml`: pinhole intrinsics at 640×360, the pose in `base_link`, and the values for the MuJoCo scene camera (`sim:`).
+  - The launch file then publishes `base_link` → `top_camera_optical_frame`.
+  - `--overlay` draws the arm's TF frames into the image. It writes to `~/so101_data`, never to the repo.
+  - 2026-12-15: 15 markers on 8 cubes, 1.9 px median; the arm's frames land on the arm in the image. A C270 has no field-of-view spec precise enough to pin the focal length; f and the distance trade off a little (870–910 px over two runs).
+  - Run it again whenever the camera moves.
+
 ## ArUco cubes
 
 ```bash

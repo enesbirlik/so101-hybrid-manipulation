@@ -491,7 +491,7 @@ void draw_status_bar(State & state, float height)
     torque = state.torque;
     hz = state.joint_states_rate.hz(now);
     last = state.joint_states_rate.last();
-    camera_hz = state.image_rate.hz(now);
+    camera_hz = state.feeds[FEED_WRIST].rate.hz(now);
   }
   const bool link = last >= 0 && now - last < STALE_S;
   const bool blink = static_cast<int>(now * 2) % 2 == 0;

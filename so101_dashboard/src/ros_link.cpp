@@ -300,7 +300,6 @@ void RosLink::on_pick_state(const std_msgs::msg::String & msg)
 
 void RosLink::refresh_image_topics()
 {
-  static const char * preferred = "/wrist_camera/image_raw/compressed";
   std::vector<std::string> topics;
   for (const auto & [name, types] : get_topic_names_and_types()) {
     if (std::find(types.begin(), types.end(), "sensor_msgs/msg/CompressedImage") != types.end()) {
@@ -311,7 +310,7 @@ void RosLink::refresh_image_topics()
   // dashboard's own held-cube record, starting from the last state it published
   const bool pick_state_published = count_publishers("/cube_pick_place/state") > 0;
   const bool reach_published = count_publishers("/cube_pick_place/reach") > 0;
-  std::string wanted;
+  std::array<std::string, N_FEEDS> wanted;
   {
     std::lock_guard<std::mutex> lock(state_.mutex);
     if (!reach_published && state_.reach.received >= 0) {   // pick node gone: back to the fixed ring
@@ -322,26 +321,31 @@ void RosLink::refresh_image_topics()
       state_.holding.source = "last pick node state";
     }
     state_.image_topics = topics;
-    if (state_.image_topic.empty() && std::find(topics.begin(), topics.end(), preferred) != topics.end()) {
-      state_.image_topic = preferred;
+    for (int i = 0; i < N_FEEDS; ++i) {
+      auto & f = state_.feeds[i];
+      if (f.topic.empty() && std::find(topics.begin(), topics.end(), FEED_PREFERRED[i]) != topics.end()) {
+        f.topic = FEED_PREFERRED[i];
+      }
+      wanted[i] = f.shown ? f.topic : "";
     }
-    wanted = state_.camera_shown ? state_.image_topic : "";
   }
-  if (wanted == subscribed_image_topic_) {
-    return;
-  }
-  image_sub_.reset();
-  subscribed_image_topic_ = wanted;
-  if (!wanted.empty()) {
-    rclcpp::SubscriptionOptions options;
-    options.callback_group = image_group_;
-    image_sub_ = create_subscription<sensor_msgs::msg::CompressedImage>(
-      wanted, rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::CompressedImage & msg) {on_image(msg);}, options);
+  for (int i = 0; i < N_FEEDS; ++i) {
+    if (wanted[i] == subscribed_image_topic_[i]) {
+      continue;
+    }
+    image_sub_[i].reset();
+    subscribed_image_topic_[i] = wanted[i];
+    if (!wanted[i].empty()) {
+      rclcpp::SubscriptionOptions options;
+      options.callback_group = image_group_;
+      image_sub_[i] = create_subscription<sensor_msgs::msg::CompressedImage>(
+        wanted[i], rclcpp::SensorDataQoS(),
+        [this, i](const sensor_msgs::msg::CompressedImage & msg) {on_image(msg, i);}, options);
+    }
   }
 }
 
-void RosLink::on_image(const sensor_msgs::msg::CompressedImage & msg)
+void RosLink::on_image(const sensor_msgs::msg::CompressedImage & msg, int feed)
 {
   cv::Mat bgr = cv::imdecode(msg.data, cv::IMREAD_COLOR);
   if (bgr.empty()) {
@@ -350,11 +354,12 @@ void RosLink::on_image(const sensor_msgs::msg::CompressedImage & msg)
   cv::Mat rgb;
   cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
   std::lock_guard<std::mutex> lock(state_.mutex);
-  state_.image_rate.tick(now_s());
-  state_.frame.width = rgb.cols;
-  state_.frame.height = rgb.rows;
-  state_.frame.rgb.assign(rgb.data, rgb.data + rgb.total() * rgb.elemSize());
-  ++state_.frame.version;
+  auto & f = state_.feeds[feed];
+  f.rate.tick(now_s());
+  f.frame.width = rgb.cols;
+  f.frame.height = rgb.rows;
+  f.frame.rgb.assign(rgb.data, rgb.data + rgb.total() * rgb.elemSize());
+  ++f.frame.version;
 }
 
 void RosLink::on_dynamic_joint_states(const control_msgs::msg::DynamicJointState & msg)

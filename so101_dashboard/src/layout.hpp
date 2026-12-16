@@ -32,6 +32,7 @@ private:
 
   std::vector<Panel> panels_;
   bool reset_ = false;
+  bool top_camera_checked_ = false;
 };
 
 }  // namespace so101_dashboard

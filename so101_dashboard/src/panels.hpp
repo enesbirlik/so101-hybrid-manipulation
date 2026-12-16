@@ -8,6 +8,7 @@ namespace so101_dashboard
 
 constexpr const char * WIN_VIEW = "3D VIEW";
 constexpr const char * WIN_CAMERA = "CAMERA";
+constexpr const char * WIN_TOP_CAMERA = "TOP CAMERA";
 constexpr const char * WIN_TASKS = "TASKS";
 constexpr const char * WIN_TASK_LOG = "TASK LOG";
 constexpr const char * WIN_JOINTS = "JOINTS";

@@ -21,6 +21,7 @@ Every panel can be hidden and shown again: the **View** menu, the panel names in
 | F4 | **TASK LOG** | Results of past tasks, newest first. Hover a result for the whole message and, for a pick or place, every phase with its start time | |
 | F5 | **JOINTS** | Per joint: position, velocity, load, current, temperature, voltage. Right-click a column header to hide or show columns (a *TREND* sparkline column is hidden by default) | `/joint_states`, `/dynamic_joint_states` |
 | F7 | **QUEUE** | Task steps run one after the other (see [Queue](#queue)) | |
+| F8 | **TOP CAMERA** | A second camera panel, beside CAMERA: the fixed scene camera (`top_camera:=true`) by default, any image topic from the list | `/top_camera/image_raw/compressed` |
 | F6 | **PLOTS** | One metric for all joints over 10, 30 or 60 s; click a joint in the legend to hide it; *pause* freezes the plot | the same |
 | | status bar | Link state, `/joint_states` rate, camera rate, `ROS_DOMAIN_ID`, clock | |
 

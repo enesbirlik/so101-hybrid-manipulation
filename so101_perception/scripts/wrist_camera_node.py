@@ -41,6 +41,8 @@ class WristCamera(Node):
         self.frame_id = self.declare_parameter("frame_id", "wrist_camera_optical_frame").value
         self.scale = float(self.declare_parameter("scale", 0.5).value)
         fps = self.declare_parameter("fps", 15.0).value
+        # the wrist camera is mounted upside down; a camera mounted upright (top_camera.launch.py) sets false
+        self.rotate = bool(self.declare_parameter("rotate_180", True).value)
 
         self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -65,7 +67,7 @@ class WristCamera(Node):
             self.create_timer(1.0, self.publish_fov)
         self.period = 1.0 / fps
         threading.Thread(target=self.capture_loop, daemon=True).start()
-        self.get_logger().info(f"{device} -> wrist_camera/image_raw at {fps:.0f} fps, scale {self.scale}")
+        self.get_logger().info(f"{device} -> {self.pub_image.topic_name} at {fps:.0f} fps, scale {self.scale}")
 
     def load_calibration(self, path):
         with open(path) as f:
@@ -146,7 +148,8 @@ class WristCamera(Node):
                 return
         if frame.shape[1] != round(WIDTH * self.scale):
             frame = cv2.resize(frame, (round(WIDTH * self.scale), round(HEIGHT * self.scale)), interpolation=cv2.INTER_AREA)
-        frame = cv2.rotate(frame, cv2.ROTATE_180)
+        if self.rotate:
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
         header = Header()
         header.stamp = self.get_clock().now().to_msg()
         header.frame_id = self.frame_id
