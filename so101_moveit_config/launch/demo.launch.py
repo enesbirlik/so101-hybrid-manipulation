@@ -41,6 +41,8 @@ def generate_launch_description():
                               description="With camera:=true, also run the ArUco cube detector"),
         DeclareLaunchArgument("camera_fps", default_value="15.0", description="Wrist camera publish rate"),
         DeclareLaunchArgument("rviz", default_value="true", description="Start RViz with the MotionPlanning display"),
+        DeclareLaunchArgument("top_camera", default_value="false",
+                              description="Start the fixed scene camera (USB webcam) on top_camera/*"),
         DeclareLaunchArgument("dashboard", default_value="false",
                               description="Start the so101_dashboard window (3D view, tasks, camera, telemetry)"),
         IncludeLaunchDescription(
@@ -51,6 +53,10 @@ def generate_launch_description():
             PathJoinSubstitution([FindPackageShare("so101_perception"), "launch", "wrist_camera.launch.py"]),
             launch_arguments={"fps": LaunchConfiguration("camera_fps"), "cubes": LaunchConfiguration("cubes")}.items(),
             condition=IfCondition(LaunchConfiguration("camera")),
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare("so101_perception"), "launch", "top_camera.launch.py"]),
+            condition=IfCondition(LaunchConfiguration("top_camera")),
         ),
         Node(
             package="moveit_ros_move_group",

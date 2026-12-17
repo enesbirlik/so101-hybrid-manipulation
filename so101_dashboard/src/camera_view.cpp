@@ -80,7 +80,7 @@ void CameraView::upload(const CameraFrame & frame)
 
 void CameraView::draw(State & state, bool * open)
 {
-  if (!ImGui::Begin(WIN_CAMERA, open)) {
+  if (!ImGui::Begin(window_, open)) {
     ImGui::End();
     return;
   }
@@ -91,11 +91,12 @@ void CameraView::draw(State & state, bool * open)
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     topics = state.image_topics;
-    topic = state.image_topic;
-    fps = state.image_rate.hz(now);
-    last = state.image_rate.last();
-    if (state.frame.version != version_ && state.frame.width > 0) {
-      upload(state.frame);
+    const auto & f = state.feeds[feed_];
+    topic = f.topic;
+    fps = f.rate.hz(now);
+    last = f.rate.last();
+    if (f.frame.version != version_ && f.frame.width > 0) {
+      upload(f.frame);
     }
   }
 
@@ -105,8 +106,8 @@ void CameraView::draw(State & state, bool * open)
     for (const auto & t : topics) {
       if (ImGui::Selectable(t.c_str(), t == topic)) {
         std::lock_guard<std::mutex> lock(state.mutex);
-        state.image_topic = t;
-        state.frame = CameraFrame{};
+        state.feeds[feed_].topic = t;
+        state.feeds[feed_].frame = CameraFrame{};
       }
     }
     ImGui::EndCombo();
@@ -115,7 +116,14 @@ void CameraView::draw(State & state, bool * open)
   ImGui::Checkbox("crosshair", &crosshair_);
   char info[64];
   snprintf(info, sizeof(info), "%dx%d  %4.1f fps", texture_.width, texture_.height, fps);
-  ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(info).x - 12);
+  // right-aligned on the toolbar line when it fits, else on a line of its own
+  const float info_x = ImGui::GetWindowWidth() - ImGui::CalcTextSize(info).x - 12;
+  ImGui::SameLine();
+  if (ImGui::GetCursorPosX() + 8 < info_x) {
+    ImGui::SetCursorPosX(info_x);
+  } else {
+    ImGui::NewLine();
+  }
   ImGui::TextColored(fps > 10 ? theme::OK : fps > 0 ? theme::AMBER : theme::DIM, "%s", info);
 
   const ImVec2 pos = ImGui::GetCursorScreenPos();

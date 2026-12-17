@@ -6,7 +6,7 @@ find_package(ament_cmake REQUIRED)
 install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
 )
-install(PROGRAMS scripts/wrist_camera_node.py scripts/cube_detector_node.py scripts/wood_cube_detector_node.py
+install(PROGRAMS scripts/wrist_camera_node.py scripts/top_camera_calib.py scripts/cube_detector_node.py scripts/wood_cube_detector_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 # imported by the detector nodes from their own directory

@@ -1,0 +1,41 @@
+# Fixed top camera (Logitech C270): intrinsics at the published size and pose in base_link.
+# Measured, not edited by hand: run the script again after moving the camera.
+measured: '2026-12-15'
+method: so101_perception/scripts/top_camera_calib.py (ArUco cubes tracked by the wrist
+  camera)
+image_width: 640
+image_height: 360
+camera_matrix:
+  rows: 3
+  cols: 3
+  data:
+  - 910.0
+  - 0.0
+  - 320.0
+  - 0.0
+  - 910.0
+  - 180.0
+  - 0.0
+  - 0.0
+  - 1.0
+distortion_model: none
+reprojection_px:
+  median: 1.92
+  max: 6.11
+  corners: 60
+parent_frame: base_link
+child_frame: top_camera_optical_frame
+translation:
+  x: 0.5804
+  y: -0.6196
+  z: 0.603
+rotation:
+  x: 0.835397
+  y: 0.277467
+  z: -0.07941
+  w: -0.46778
+sim:
+  top_camera: 0.5804,-0.6196,0.6030,0.1501,0.1893,0.0000
+  top_roll_deg: -8.74
+  top_fovy_deg: 22.38
+  top_size: 640x360
