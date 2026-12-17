@@ -1,4 +1,5 @@
-"""ArUco cube detection without ROS: fisheye image -> marker corners -> cube centres and yaw.
+"""ArUco cube detection without ROS: fisheye (wrist) or pinhole (top camera) image -> marker corners -> cube
+centres and yaw.
 
 The cubes: edge 30 mm, one DICT_4X4_50 marker per face (black square 22 mm), cube k carries ids
 6k .. 6k+5 (k = 0..5). Which id sits on which face does not matter: every face's axes are the
@@ -171,8 +172,30 @@ class MarkerPose:
         return float(np.linalg.norm(self.corners - np.roll(self.corners, -1, axis=0), axis=1).mean())
 
 
-def marker_poses(detections, K, D, geometry=None):
-    """Fisheye (equidistant) K, D of the image the corners come from -> MarkerPose per marker.
+def undistort_px(px, K, D, model="fisheye"):
+    """N x 2 pixels -> N x 2 normalised image coordinates (x/z, y/z). model: "fisheye" (equidistant,
+    the wrist camera) or "pinhole" (plumb-bob D or none, the fixed top camera)."""
+    px = np.asarray(px, np.float64).reshape(-1, 1, 2)
+    if model == "pinhole":
+        return cv2.undistortPoints(px, K, D).reshape(-1, 2)
+    return cv2.fisheye.undistortPoints(px, K, D).reshape(-1, 2)
+
+
+def project_points(pts_cam, K, D, model="fisheye", rvec=None, tvec=None):
+    """N x 3 points (camera frame, or object frame with rvec/tvec) -> N x 2 pixels."""
+    pts = np.asarray(pts_cam, np.float64).reshape(-1, 1, 3)
+    rvec = np.zeros(3) if rvec is None else rvec
+    tvec = np.zeros(3) if tvec is None else tvec
+    if model == "pinhole":
+        px, _ = cv2.projectPoints(pts, rvec, tvec, K, D)
+    else:
+        px, _ = cv2.fisheye.projectPoints(pts, rvec, tvec, K, D)
+    return px.reshape(-1, 2)
+
+
+def marker_poses(detections, K, D, geometry=None, model="fisheye"):
+    """K, D of the image the corners come from -> MarkerPose per marker. model "fisheye"
+    (equidistant, the wrist camera) or "pinhole" (the fixed top camera; D may be None).
 
     The corners are undistorted to normalised coordinates first, then solved with IPPE_SQUARE
     on an identity camera: solvePnP has no fisheye model. Both IPPE solutions are kept.
@@ -185,7 +208,7 @@ def marker_poses(detections, K, D, geometry=None):
         g = geometry_of(geometry, k)
         obj = g.marker_obj
         px = np.asarray(px, np.float64).reshape(4, 2)
-        norm = cv2.fisheye.undistortPoints(px.reshape(-1, 1, 2), K, D).reshape(-1, 2)
+        norm = undistort_px(px, K, D, model)
         rays = np.c_[norm, np.ones(4)]
         bearings = rays / np.linalg.norm(rays, axis=1, keepdims=True)
         try:
@@ -196,8 +219,8 @@ def marker_poses(detections, K, D, geometry=None):
         for rvec, tvec in zip(rvecs[:n], tvecs[:n]):
             if tvec[2, 0] <= 0:
                 continue
-            proj, _ = cv2.fisheye.projectPoints(obj.reshape(-1, 1, 3), rvec, tvec, K, D)
-            err = float(np.linalg.norm(proj.reshape(-1, 2) - px, axis=1).mean())
+            proj = project_points(obj, K, D, model, rvec, tvec)
+            err = float(np.linalg.norm(proj - px, axis=1).mean())
             sols.append((cv2.Rodrigues(rvec)[0], tvec.ravel().copy(), err))
         if not sols:
             continue
@@ -617,9 +640,9 @@ def _fit_cube(k, items, R_wc, t_wc, zc, prm):
         face_centres=face_centres, face_yaws=face_yaws)
 
 
-def estimate_cubes(detections, K, D, R_wc, t_wc, geometry=None, **kwargs):
+def estimate_cubes(detections, K, D, R_wc, t_wc, geometry=None, model="fisheye", **kwargs):
     """Marker detections (id, 4x2 px) of one image -> CubeEstimate per cube; kwargs: cube_estimates()."""
-    return cube_estimates(marker_poses(detections, K, D, geometry), R_wc, t_wc, **kwargs)
+    return cube_estimates(marker_poses(detections, K, D, geometry, model), R_wc, t_wc, **kwargs)
 
 
 def scaled_camera(K, image_width, calib_width=1280):

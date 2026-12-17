@@ -58,6 +58,10 @@ class WristCamera(Node):
         self.pub_image = self.create_publisher(Image, "wrist_camera/image_raw", qos_profile_sensor_data)
         # image_transport naming, so RViz can pick it with the "compressed" transport hint
         self.pub_jpeg = self.create_publisher(CompressedImage, "wrist_camera/image_raw/compressed", qos_profile_sensor_data)
+        # full-resolution JPEG for a detector that needs every pixel (the top camera's small, far markers):
+        # the camera's own MJPG bytes, passed on undecoded when the image is not turned
+        self.pub_full = self.create_publisher(CompressedImage, "wrist_camera/image_full/compressed",
+                                              qos_profile_sensor_data)
         self.pub_info = self.create_publisher(CameraInfo, "wrist_camera/camera_info", qos_profile_sensor_data)
         self.pub_fov = self.create_publisher(Marker, "wrist_camera/fov", 1)
         self.info, self.fov = None, None
@@ -127,7 +131,8 @@ class WristCamera(Node):
                 time.sleep(0.1)
                 continue
             now = time.monotonic()
-            listeners = self.pub_image.get_subscription_count() + self.pub_jpeg.get_subscription_count()
+            listeners = (self.pub_image.get_subscription_count() + self.pub_jpeg.get_subscription_count()
+                         + self.pub_full.get_subscription_count())
             if now < due or listeners == 0:
                 continue
             # on a schedule, not 'period since the last one': with 25 fps frames that would round
@@ -139,6 +144,13 @@ class WristCamera(Node):
         ok, buf = self.cap.retrieve()
         if not ok:
             return
+        header = Header()
+        header.stamp = self.get_clock().now().to_msg()
+        header.frame_id = self.frame_id
+        if self.pub_full.get_subscription_count():
+            self.publish_full(buf, header)
+            if not (self.pub_image.get_subscription_count() or self.pub_jpeg.get_subscription_count()):
+                return
         flag = REDUCED.get(self.scale)
         if buf.ndim == 3:   # the driver decoded it after all
             frame = buf
@@ -150,9 +162,6 @@ class WristCamera(Node):
             frame = cv2.resize(frame, (round(WIDTH * self.scale), round(HEIGHT * self.scale)), interpolation=cv2.INTER_AREA)
         if self.rotate:
             frame = cv2.rotate(frame, cv2.ROTATE_180)
-        header = Header()
-        header.stamp = self.get_clock().now().to_msg()
-        header.frame_id = self.frame_id
         if self.pub_image.get_subscription_count():
             msg = self.bridge.cv2_to_imgmsg(frame, encoding="bgr8")
             msg.header = header
@@ -165,6 +174,19 @@ class WristCamera(Node):
         if self.info is not None:
             self.info.header = header
             self.pub_info.publish(self.info)
+
+
+    def publish_full(self, buf, header):
+        if buf.ndim != 3 and not self.rotate:
+            data = buf.tobytes()
+        else:
+            full = buf if buf.ndim == 3 else cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if full is None:
+                return
+            if self.rotate:
+                full = cv2.rotate(full, cv2.ROTATE_180)
+            data = cv2.imencode(".jpg", full, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+        self.pub_full.publish(CompressedImage(header=header, format="bgr8; jpeg compressed bgr8", data=data))
 
 
 def main():

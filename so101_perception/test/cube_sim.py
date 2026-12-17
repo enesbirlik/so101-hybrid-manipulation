@@ -202,8 +202,9 @@ def _trace(cubes, rays_w, t_wc, table_z, table_grey):
 
 
 def render(cubes, R_wc, t_wc, K, D, table_z=0.0, rng=None, supersample=3, table_grey=120,
-           blur_sigma=0.7, noise_sigma=2.0, jpeg_quality=80, width=W, height=H):
-    """Grey uint8 image of the cubes on a uniform table; supersampled only around the cubes."""
+           blur_sigma=0.7, noise_sigma=2.0, jpeg_quality=80, width=W, height=H, model="fisheye"):
+    """Grey uint8 image of the cubes on a uniform table; supersampled only around the cubes.
+    model: "fisheye" (the wrist camera) or "pinhole" (the fixed top camera)."""
     img = np.full((height, width), float(table_grey))
     # region of interest: the projected (generously sized) cube corners
     rois = []
@@ -215,8 +216,7 @@ def render(cubes, R_wc, t_wc, K, D, table_z=0.0, rng=None, supersample=3, table_
         if np.all(pc[:, 2] <= 0.01):
             continue
         pc = pc[pc[:, 2] > 0.01]
-        px, _ = cv2.fisheye.projectPoints(pc.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), K, D)
-        px = px.reshape(-1, 2)
+        px = cd.project_points(pc, K, D, model)
         x0, y0 = np.floor(px.min(axis=0)).astype(int) - 4
         x1, y1 = np.ceil(px.max(axis=0)).astype(int) + 4
         x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, width), min(y1, height)
@@ -229,7 +229,7 @@ def render(cubes, R_wc, t_wc, K, D, table_z=0.0, rng=None, supersample=3, table_
         v = (np.arange(y0, y1)[:, None] + off[None, :]).ravel()
         uu, vv = np.meshgrid(u, v)
         px = np.c_[uu.ravel(), vv.ravel()].reshape(-1, 1, 2)
-        xy = cv2.fisheye.undistortPoints(px, K, D).reshape(-1, 2)
+        xy = cd.undistort_px(px, K, D, model)
         rays_w = np.c_[xy, np.ones(len(xy))] @ R_wc.T
         val = _trace(cubes, rays_w, t_wc, table_z, table_grey).reshape(len(v), len(u))
         img[y0:y1, x0:x1] = val.reshape(y1 - y0, ss, x1 - x0, ss).mean(axis=(1, 3))

@@ -205,3 +205,41 @@ def test_wood_tags_one_id_on_every_face():
             assert len(e[0].face_centres) == len(e[0].faces)                  # no face overwritten
     finally:
         cd.configure(*saved)
+
+
+def _top_camera(width):
+    """The fixed top camera (config/top_camera.yaml): pinhole K at `width`, pose in base_link."""
+    import yaml
+    with open(os.path.join(HERE, "..", "config", "top_camera.yaml")) as f:
+        c = yaml.safe_load(f)
+    K = cd.scaled_camera(np.array(c["camera_matrix"]["data"]).reshape(3, 3), width, c["image_width"])
+    q, t = c["rotation"], c["translation"]
+    x, y, z, w = q["x"], q["y"], q["z"], q["w"]
+    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+    return K, R, np.array([t["x"], t["y"], t["z"]])
+
+
+@pytest.mark.parametrize("width,tol_mm", [(1280, 4.0), (640, 8.0)])
+def test_top_camera_pinhole_wood_tags(width, tol_mm):
+    """The fixed top camera (pinhole, ~0.9 m from the work area) sees the stickered wooden cubes
+    small and oblique: with the table prior the centre must still land within a few mm."""
+    saved = (cd.DICTIONARY, cd.FACES_PER_CUBE, cd.N_CUBES, cd.FIRST_ID, cd.FIRST_CUBE)
+    try:
+        g = cd.load_cube_geometry(os.path.join(HERE, "..", "config", "cubes_wood_tags.yaml"))
+        K, R_wc, t_wc = _top_camera(width)
+        D = np.zeros(5)
+        rng = np.random.default_rng(5)
+        for k, xy, yaw in [(53, (0.26, 0.07), 0.1), (50, (0.20, -0.10), -0.5), (60, (0.30, -0.03), 0.3)]:
+            cube = sim.ideal_cube(k, [xy[0], xy[1], 0.015], yaw, edge=0.030, marker=0.020, ids=[k] * 6)
+            img = sim.render([cube], R_wc, t_wc, K, D, rng=rng, width=width, height=width * 9 // 16,
+                             model="pinhole")
+            det = cd.MarkerDetector().detect(img)
+            assert det, f"cube {k} not detected at {width} px"
+            e = cd.estimate_cubes(det, K, D, R_wc, t_wc, geometry=g, table_z=0.0, model="pinhole")
+            assert [x.cube for x in e] == [k]
+            err = np.linalg.norm(e[0].centre[:2] - cube.centre[:2]) * 1000
+            assert err < tol_mm, (width, k, err, e[0].centre)
+    finally:
+        cd.configure(*saved)
