@@ -103,3 +103,7 @@ python3 -m pytest so101_bringup/test -v                                       # 
 ```
 
 `elbow_flex` upper is a known, strict xfail (the folded-rest exception in `joint_limits.yaml`). If it ever passes, the test fails so the marker gets removed.
+
+## Show routine
+
+`scripts/so101_showcase.py` checks a 32 s choreography (limits, speed, clearance); `--go` **moves the arm, fast**, and it does not see people: keep hands off the table. Repeatability over 3 loops x 6 stops, 2026-12-22: 0.26 mm mean, 0.59 mm max by the encoders; 0.24 / 0.72 mm seen by the external camera (5 stops).
