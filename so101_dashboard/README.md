@@ -21,7 +21,7 @@ Every panel can be hidden and shown again: the **View** menu, the panel names in
 | F4 | **TASK LOG** | Results of past tasks, newest first. Hover a result for the whole message and, for a pick or place, every phase with its start time | |
 | F5 | **JOINTS** | Per joint: position, velocity, load, current, temperature, voltage. Right-click a column header to hide or show columns (a *TREND* sparkline column is hidden by default) | `/joint_states`, `/dynamic_joint_states` |
 | F7 | **QUEUE** | Task steps run one after the other (see [Queue](#queue)) | |
-| F8 | **TOP CAMERA** | A second camera panel, beside CAMERA: the fixed scene camera (`top_camera:=true`) by default, any image topic from the list | `/top_camera/image_raw/compressed` |
+| F8 | **TOP CAMERA** | A second camera panel, beside CAMERA: the fixed scene camera (`top_camera:=true`) by default, any image topic from the list. Cubes and clicks as in the 3D view | `/top_camera/image_raw/compressed`, `/top_camera/camera_info`, `/top_camera/cubes/tracked` |
 | F6 | **PLOTS** | One metric for all joints over 10, 30 or 60 s; click a joint in the legend to hide it; *pause* freezes the plot | the same |
 | | status bar | Link state, `/joint_states` rate, camera rate, `ROS_DOMAIN_ID`, clock | |
 
@@ -31,9 +31,10 @@ The 3D view also checks its own forward kinematics against TF at the gripper fra
 
 | Task | Does |
 |---|---|
+| SHOW | Runs `so101_bringup`'s `so101_showcase.py --go` (two loops): **fast** moves, and it does not see people. A second click within 3 s starts it; greyed out while a cube is held |
 | UNFOLD | Runs `so101_bringup`'s `so101_ready.py`: out of the folded rest, elbow first |
 | LIFT | Runs `so101_bringup`'s `so101_lift.py`: the hand straight up 4 cm, without MoveIt. For a hand resting on the table, which MoveIt sees inside the table and will not plan from |
-| ZERO, REST | The SRDF named states of `arm`, planned and executed by `move_group` |
+| ZERO, REST, READY | The SRDF named states of `arm`, planned and executed by `move_group` |
 | OPEN, CLOSE | The `gripper` named states |
 | STOP | Cancels the MoveIt goal and every goal on the trajectory controllers, and stops a running script: the arm holds where it is |
 | TORQUE OFF / ON | All servos limp or holding (`so101_hardware` torque switch). OFF stops any motion first and needs a second click within 3 s: support the arm. ON holds the present pose and restarts the trajectory controllers. Tasks are disabled while the torque is off |
@@ -57,6 +58,8 @@ Steps typed like the CLI, one per line: `pick 52`, `place 20 -18 [yaw]`, `stack 
 - **3D VIEW → pickability:** a ring under each cube on the table by its nearest neighbour: green ≥ 6 cm, amber 4–6 cm (depends on the closing direction), red < 4 cm (the pick node's clutter check will likely refuse; *KNOCK OVER* with *top only* nudges a cube out).
 - **KNOCK OVER preview:** while its controls are hovered, the 3D view draws the sweep (down beside the stack, across, up).
 - **CAMERA → click a cube:** on the wrist camera topics the cubes are put into the image (`/wrist_camera/camera_info`, equidistant fisheye, TF) and labelled; a click selects the nearest one within 40 px, the selected one is ringed.
+- **TOP CAMERA → the same clicks as in the 3D view:** on the top camera topics (pinhole, `/top_camera/camera_info`, TF) each cube is drawn as an outline where the detector reads it (an outline beside its cube means the calibration is off). Click a cube to select it, the table for a place or fast-move target; the green lines are the place band, and the table point under the mouse is shown. Without a wrist camera the CAMERA panel shows this image too, and the cubes come from `/top_camera/cubes/*` while nothing publishes `/cubes/*` (*SEEN BY* in the CUBES section).
+- **Warnings**, also in the status bar: *DROPPED K<n>* when the pick node reports that the held cube fell out (until the next pick); *TOP CAMERA MOVED?* when it reads the last cubes put down more than 15 mm (mean of 2-3) from where the arm put them. *SEEN BY* shows that offset.
 - **CALIBRATE FAST:** `so101_fast_pick --calibrate`, the arm's static error over 12 table points 5 cm up (~1 min); FAST adds it to its commands.
 
 ## Pick and place a cube
@@ -76,7 +79,7 @@ Start the pick node next to the stack (`ros2 launch so101_manipulation pick_plac
 - **F12** or `kill -USR1 <pid>` saves `so101_dashboard.png` into the working directory.
 - Layout, open panels and table columns are saved in `~/.local/state/so101_dashboard/imgui.ini`.
 - `SO101_DASHBOARD_TITLE` sets another window title (a test instance next to the real one).
-- **Test hook** (mock tests only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast_on` / `fast_off` (the *fast move* box), `fast`, `knock [dir] [top]`, `stop`, `shot <file.png>`, `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
+- **Test hook** (mock tests only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `click_camera x y z` (the same on the top camera image), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast_on` / `fast_off` (the *fast move* box), `fast`, `knock [dir] [top]`, `stop`, `shot <file.png>`, `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
 
 ### Cubes in the 3D view
 

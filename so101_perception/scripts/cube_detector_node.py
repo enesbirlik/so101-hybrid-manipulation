@@ -19,6 +19,21 @@ cubes/tracked, one Detection3D per cube seen in the last `memory_s`:
                                      [14] = small (table prior), [35] = spread_yaw^2 (rad^2), roll/pitch 1e-4
     bbox.center, bbox.size           same pose; the cube's edge (cubes.yaml)
 
+Two cameras (one node per camera):
+  wrist (default)  fisheye, moves with the arm; the precise one, and the only one picks rely on.
+  top              the fixed scene camera (top_camera.launch.py cubes:=tags): pinhole (camera_model, or
+                   from the calibration's distortion_model), full-resolution frames (image_full), no TF or
+                   markers of its own (publish_tf_markers false); its cubes/detections are remapped to
+                   top_camera/cubes/detections.
+The wrist node takes the top node's detections (secondary_topic) into its own tracker, so
+cubes/tracked follows a cube the wrist camera cannot see: while the arm moves (wrist frames are
+ignored then), when the cube is out of the wrist view, after a place. A top detection is used only
+  - when the wrist camera has not seen that cube for secondary_holdoff_s (wrist views win; the top
+    camera's few-mm calibration offset must not blur a precise wrist track),
+  - when it lies on the table (snapped to the table prior; stacked cubes stay the wrist camera's job),
+  - when it is not within gripper_clear_m (xy) of the gripper (a held cube is not on the table),
+and with its confidence scaled by secondary_weight.
+
 Geometry in cube_detection.py, the filter in cube_tracking.py. A cube resting on the table has its
 centre at table_z + edge/2; that height fixes the distance along the camera rays (`snap_to_table`).
 """
@@ -93,6 +108,13 @@ class CubeDetector(Node):
         cubes_file = dp("cubes_file", os.path.join(perception, "config", "cubes.yaml")).value
         self.target_frame = dp("target_frame", "base_link").value
         image_topic = dp("image_topic", "wrist_camera/image_raw/compressed").value
+        self.model = str(dp("camera_model", "auto").value)          # auto | fisheye | pinhole
+        self.publish_tf_markers = bool(dp("publish_tf_markers", True).value)
+        secondary_topic = str(dp("secondary_topic", "").value)
+        self.secondary_weight = float(dp("secondary_weight", 0.5).value)
+        self.secondary_holdoff_s = float(dp("secondary_holdoff_s", 1.0).value)
+        self.gripper_frame = str(dp("gripper_frame", "gripper_frame_link").value)
+        self.gripper_clear_m = float(dp("gripper_clear_m", 0.05).value)
         joints_topic = dp("joint_states_topic", "joint_states").value
         self.memory_s = float(dp("memory_s", 30.0).value)
         self.snap = bool(dp("snap_to_table", True).value)
@@ -131,7 +153,13 @@ class CubeDetector(Node):
         with open(calib) as f:
             c = yaml.safe_load(f)
         self.K_full = np.array(c["camera_matrix"]["data"]).reshape(3, 3)
-        self.D = np.array(c["distortion_coefficients"]["data"]).reshape(4, 1)
+        if self.model == "auto":
+            self.model = "fisheye" if c.get("distortion_model") in ("equidistant", "fisheye") else "pinhole"
+        dist = c.get("distortion_coefficients")
+        if self.model == "fisheye":
+            self.D = np.array(dist["data"]).reshape(4, 1)
+        else:
+            self.D = np.array(dist["data"], float).reshape(-1, 1) if dist else np.zeros((5, 1))
         self.calib_width = c["image_width"]
         self.K, self.K_width = None, None
 
@@ -148,10 +176,15 @@ class CubeDetector(Node):
         self.prev_joints = None
         if self.max_joint_speed > 0:
             self.create_subscription(JointState, joints_topic, self.on_joints, 20)
+        self.last_primary = {}         # cube -> stamp (s) of its last view in this node's own camera
+        self.secondary_used = 0
+        if secondary_topic:
+            self.create_subscription(Detection3DArray, secondary_topic, self.on_secondary, 10)
         self.create_timer(0.2, self.publish_memory)
         self.get_logger().info(
             f"{image_topic} -> cubes/detections, cubes/tracked in {self.target_frame}; table_z {self.table_z * 1000:.1f} mm"
-            f"{'' if self.snap else ' (not used)'}; frames ignored while a joint moves > {self.max_joint_speed} rad/s")
+            f"{'' if self.snap else ' (not used)'}; frames ignored while a joint moves > {self.max_joint_speed} rad/s; "
+            f"{self.model} camera" + (f"; fills in from {secondary_topic}" if secondary_topic else ""))
 
     def table_z_from_description(self):
         try:
@@ -208,7 +241,7 @@ class CubeDetector(Node):
         moving = self.arm_moving(stamp_s(msg.header.stamp))
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         detections = self.detector.detect(gray)
-        poses = cd.marker_poses(detections, self.K, self.D, self.geometry)
+        poses = cd.marker_poses(detections, self.K, self.D, self.geometry, self.model)
         pose = self.camera_pose(msg.header.frame_id, msg.header.stamp) if poses and not moving else None
         cubes = []
         if pose is not None:
@@ -224,12 +257,55 @@ class CubeDetector(Node):
             for e in cubes:
                 self.tracker.update(e.cube, ct.Observation(t, e.centre, e.yaw, e.confidence, e.face_spread,
                                                            e.face_spread_yaw))
+                self.last_primary[e.cube] = t
         if not moving:
             self.publish_detections(msg.header.stamp, cubes)
             if cubes:
                 self.publish_tracked()
         if self.pub_image.get_subscription_count():
             self.publish_overlay(msg, img, detections, poses, cubes, pose, moving)
+
+    # -- the other camera's detections ---------------------------------------------------
+    def gripper_xy(self):
+        try:
+            tf = self.tf_buffer.lookup_transform(self.target_frame, self.gripper_frame, Time())
+            return np.array([tf.transform.translation.x, tf.transform.translation.y])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def on_secondary(self, msg):
+        """Detections of the fixed camera's node -> this tracker, where this camera cannot see (module doc)."""
+        if not msg.detections:
+            return
+        grip = self.gripper_xy()
+        used = False
+        for d in msg.detections:
+            if not d.results:
+                continue
+            h = d.results[0]
+            try:
+                k = int(h.hypothesis.class_id.rsplit("_", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            t = stamp_s(d.header.stamp) or stamp_s(msg.header.stamp)
+            if t - self.last_primary.get(k, -1e9) < self.secondary_holdoff_s:
+                continue
+            if len(h.pose.covariance) == 36 and h.pose.covariance[14] > 1e-5:     # not snapped to the table
+                continue
+            p = h.pose.pose
+            centre = np.array([p.position.x, p.position.y, p.position.z])
+            if grip is not None and np.linalg.norm(centre[:2] - grip) < self.gripper_clear_m:
+                continue
+            yaw = 2.0 * np.arctan2(p.orientation.z, p.orientation.w)
+            cov = h.pose.covariance
+            spread = float(np.sqrt(2 * cov[0])) if len(cov) == 36 else 0.0
+            spread_yaw = float(np.sqrt(cov[35])) if len(cov) == 36 else 0.0
+            self.tracker.update(k, ct.Observation(t, centre, cd.fold_yaw(yaw), h.hypothesis.score * self.secondary_weight,
+                                                  spread, spread_yaw, secondary=True))
+            used = True
+        if used:
+            self.secondary_used += 1
+            self.publish_tracked()
 
     def publish_detections(self, stamp, cubes):
         arr = Detection3DArray()
@@ -292,6 +368,10 @@ class CubeDetector(Node):
     def publish_memory(self):
         """Markers and TF of every cube tracked in the last memory_s; faded once out of view."""
         now = self.get_clock().now().nanoseconds * 1e-9
+        if not self.publish_tf_markers:
+            self.tracker.forget(self.memory_s, now)
+            self.publish_tracked()
+            return
         stamp = self.get_clock().now().to_msg()
         gone = set(self.tracker.forget(self.memory_s, now))
         arr = MarkerArray()
@@ -356,8 +436,7 @@ class CubeDetector(Node):
                 corners_c = corners_w @ R_cw.T + t_cw
                 if np.any(corners_c[:, 2] <= 0.01):
                     continue
-                px, _ = cv2.fisheye.projectPoints(corners_c.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), self.K, self.D)
-                px = px.reshape(-1, 2).astype(np.int32)
+                px = cd.project_points(corners_c, self.K, self.D, self.model).astype(np.int32)
                 colour = tuple(int(255 * v) for v in cube_colour(e.cube)[::-1])
                 for i, j in CUBE_EDGES:
                     cv2.line(img, tuple(px[i]), tuple(px[j]), colour, 2, cv2.LINE_AA)

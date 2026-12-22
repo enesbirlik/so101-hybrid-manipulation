@@ -4,6 +4,11 @@
 
 #include <string>
 
+#include <array>
+#include <vector>
+
+#include <raylib.h>
+
 #include "ros_link.hpp"
 
 namespace so101_dashboard
@@ -52,6 +57,27 @@ std::string held_name(const CubeUi & ui);   // "K2", or "the cube" when the node
 // or the fixed ring); else why not.
 std::string reach_problem(const ReachTable & table, float x, float y, bool place = false);
 
+// What a click hit: a cube (index, -1: none) and its centre, or a table point (base_link).
+struct SceneHit
+{
+  int cube = -1;
+  float cube_x = 0.0f, cube_y = 0.0f;
+  bool table = false;
+  float x = 0.0f, y = 0.0f;
+};
+// A cube as a click target.
+struct PickBox
+{
+  int index = -1;
+  std::array<float, 3> position{};
+  float yaw = 0.0f, edge = 0.03f;
+};
+// What a ray (base_link) meets first: the nearest cube box, else the table plane at table_z.
+SceneHit pick_scene(const Ray & ray, const std::vector<PickBox> & boxes, float table_z);
+// Applies a click of the 3D view or the top camera image to the selection: selects a cube, or, while
+// a cube is held, sets the place or stack target. Returns what it did (for the log).
+std::string select_at(State & state, const SceneHit & hit);
+
 // The actions behind the buttons (and the test hook). Each returns false when it did not start.
 bool pick_selected(State & state, TaskRunner & tasks);
 bool place_at_target(State & state, TaskRunner & tasks);
@@ -63,6 +89,8 @@ constexpr const char * TOPPLE_DIRS[] = {"mid", "out", "in", "left", "right"};
 bool fast_move_selected(State & state, TaskRunner & tasks);
 // the same scripts with explicit arguments (the queue): cube number, target [m], direction index
 bool start_fast(TaskRunner & tasks, int cube, float x, float y);
+// so101_showcase.py --go: a 32 s choreography, FAST moves (two loops)
+bool start_show(TaskRunner & tasks);
 bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only);
 // so101_topple's push direction (unit xy) for a stack at (x, y), TOPPLE_DIRS[dir]
 void topple_direction(float x, float y, int dir, float & dx, float & dy);

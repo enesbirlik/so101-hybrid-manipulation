@@ -61,12 +61,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from so101_sim import camera, scene  # noqa: E402
 
 
-def parse_cubes(text: str) -> list[scene.Cube]:
+def parse_cubes(text: str, style: str = "paper") -> list[scene.Cube]:
     cubes = []
     for item in filter(None, (s.strip() for s in text.split(";"))):
         k, rest = item.split(":")
         v = [float(x) for x in rest.split(",")]
-        cubes.append(scene.Cube(int(k), v[0] / 100, v[1] / 100, math.radians(v[2]) if len(v) > 2 else 0.0))
+        cubes.append(scene.Cube(int(k), v[0] / 100, v[1] / 100, math.radians(v[2]) if len(v) > 2 else 0.0,
+                                style=style))
     return cubes
 
 
@@ -82,14 +83,28 @@ class World(Node):
     def __init__(self):
         super().__init__("so101_sim_world")
         dp = self.declare_parameter
-        self.cubes = parse_cubes(dp("cubes", "0:22,-5,10;1:26,4,-25").value)
+        # "paper": coloured cubes with 6 ids (cubes:=true); "tag": wooden cubes, the number is the sticker id,
+        # e.g. cubes:="50:22,-5" (the real arm's cubes, cubes:=tags)
+        self.cube_style = dp("cube_style", "paper").value
+        self.cubes = parse_cubes(dp("cubes", "0:22,-5,10;1:26,4,-25").value, self.cube_style)
         self.target_xy = parse_target(dp("target", "").value)
         # top camera: "eye_x,eye_y,eye_z,at_x,at_y,at_z" in m (base_link), vertical fov, image size
         tc = dp("top_camera", ",".join(str(v) for v in scene.TOP_CAMERA[0] + scene.TOP_CAMERA[1])).value
         v = [float(x) for x in tc.split(",")]
         self.top_camera = (tuple(v[:3]), tuple(v[3:6]))
         self.top_fovy = float(dp("top_fovy_deg", 60.0).value)
+        # roll about the view axis, as so101_perception top_camera_calib.py reports it
+        self.top_roll = math.radians(float(dp("top_roll_deg", 0.0).value))
         self.top_w, self.top_h = (int(x) for x in dp("top_size", "640x480").value.split("x"))
+        # top_camera.yaml of the real top camera (top_camera_calib.py): its `sim` values replace the five above
+        tf = dp("top_camera_file", "").value
+        if tf:
+            sim_cam = yaml.safe_load(open(os.path.expanduser(tf)))["sim"]
+            v = [float(x) for x in sim_cam["top_camera"].split(",")]
+            self.top_camera = (tuple(v[:3]), tuple(v[3:6]))
+            self.top_fovy = float(sim_cam["top_fovy_deg"])
+            self.top_roll = math.radians(float(sim_cam["top_roll_deg"]))
+            self.top_w, self.top_h = (int(x) for x in sim_cam["top_size"].split("x"))
         self.arm_rgb = [float(x) for x in dp("arm_color", ",".join(str(v) for v in scene.ARM_RGB)).value.split(",")]
         self.fps = float(dp("fps", 15.0).value)
         self.frame_id = dp("frame_id", "wrist_camera_optical_frame").value
@@ -137,6 +152,8 @@ class World(Node):
         self.cam = camera.FisheyeCamera(model, K, D, size)
         self.info = self.camera_info(K, D, size)
         self.top = mujoco.Renderer(model, self.top_h, self.top_w)
+        c = model.camera("top").id
+        model.cam_quat[c] = self.top_quat(self.top_camera[0], self.top_camera[1])
         self.start_q = None
         self.last = time.monotonic()
         self.create_timer(0.01, self.tick)
@@ -147,6 +164,14 @@ class World(Node):
                                    "the jaws are single hulls and push cubes away")
         self.get_logger().info(f"world built in {time.monotonic() - t0:.1f} s: {', '.join(info['cubes'])}, "
                                f"fisheye coverage {self.cam.coverage:.3f}")
+
+    def top_quat(self, eye, at, extra_roll=0.0):
+        """Orientation of the top camera looking from eye at at, turned by top_roll (+ extra_roll) about its axis."""
+        q = scene.look_at_quat(np.asarray(eye, float), np.asarray(at, float))
+        r = -(self.top_roll + extra_roll)                # MuJoCo turns the other way round
+        out = np.zeros(4)
+        mujoco.mju_mulQuat(out, np.asarray(q, float), np.array([math.cos(r / 2), 0, 0, math.sin(r / 2)]))
+        return out
 
     def camera_info(self, K, D, size):
         ci = CameraInfo()
@@ -277,6 +302,10 @@ class World(Node):
             if m.body(m.geom_bodyid[g]).name == "table":
                 m.geom_rgba[g, :3] = rgb
         out["table_rgb"] = [round(float(v), 3) for v in rgb]
+        # what lies around the table (the real top camera sees a carpet and furniture): any colour
+        floor = r.uniform(0.1, 0.8, 3)
+        m.geom_rgba[m.geom("floor").id, :3] = floor
+        out["floor_rgb"] = [round(float(v), 3) for v in floor]
         # lights: intensity and position
         k = r.uniform(0.5, 1.3)
         m.light_diffuse[:] = self.nominal["light_diffuse"] * k
@@ -293,7 +322,7 @@ class World(Node):
         mujoco.mju_quat2Mat(R0, self.nominal["cam_quat"])
         at = eye + (-R0.reshape(3, 3)[:, 2]) * 0.5 + r.normal(0, 0.015, 3)
         m.cam_pos[c] = eye
-        m.cam_quat[c] = scene.look_at_quat(eye, at)
+        m.cam_quat[c] = self.top_quat(eye, at, r.normal(0, math.radians(1.5)))
         out["top_eye"] = [round(float(v), 3) for v in eye]
         resp.success, resp.message = True, json.dumps(out)
         return resp
@@ -313,7 +342,7 @@ class World(Node):
             if p.name != "cubes":
                 continue
             try:
-                new = parse_cubes(p.value)
+                new = parse_cubes(p.value, self.cube_style)
             except (ValueError, IndexError) as e:
                 return SetParametersResult(successful=False, reason=f"bad cubes: {e}")
             if sorted(c.k for c in new) != sorted(c.k for c in self.cubes):

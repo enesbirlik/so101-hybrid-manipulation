@@ -103,3 +103,9 @@ python3 -m pytest so101_bringup/test -v                                       # 
 ```
 
 `elbow_flex` upper is a known, strict xfail (the folded-rest exception in `joint_limits.yaml`). If it ever passes, the test fails so the marker gets removed.
+
+## Show routine
+
+`scripts/so101_showcase.py` checks a 32 s choreography (limits, speed, clearance); `--go` **moves the arm, fast**, and it does not see people: keep hands off the table. Repeatability over 3 loops x 6 stops, 2026-12-22: 0.25 mm mean, 0.81 mm max by the encoders; off the plan while moving 4.8 mm median; 0.24 / 0.72 mm seen by the external camera (5 stops).
+
+`scripts/so101_teach.py` teaches a motion by hand. `record NAME` **lets the servos go** after a countdown (support the arm), records from the first movement until the arm is held still for 2 s and then takes over again, so both hands stay on the arm. `play NAME` filters the jitter, slows the motion down where a joint would be too fast and checks limits and table clearance; `--go [--loops N] [--slow S]` **moves the arm**. The gripper repeats its angles and does not squeeze. Replay checked on the real arm (2026-12-22, a 6 s recording made on mock, 3 loops: 3.5 mm off the path while moving, 0.3 mm repeatability); a recording by hand is still to be done.

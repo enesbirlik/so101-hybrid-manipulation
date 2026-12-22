@@ -45,12 +45,14 @@ def generate_launch_description():
             executable="cube_detector_node.py",
             condition=IfCondition(PythonExpression(
                 ["'", LaunchConfiguration("cubes"), "'.lower() in ('true', '1', 'aruco')"])),
+            parameters=[{"secondary_topic": "top_camera/cubes/detections"}],
         ),
         Node(
             package="so101_perception",
             executable="cube_detector_node.py",
             condition=IfCondition(EqualsSubstitution(LaunchConfiguration("cubes"), "tags")),
-            parameters=[{"cubes_file": os.path.join(config, "cubes_wood_tags.yaml")}],
+            parameters=[{"cubes_file": os.path.join(config, "cubes_wood_tags.yaml"),
+                         "secondary_topic": "top_camera/cubes/detections"}],
         ),
         Node(
             package="so101_perception",

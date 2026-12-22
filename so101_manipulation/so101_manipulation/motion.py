@@ -77,6 +77,7 @@ class Motion:
         self.grip_current = deque(maxlen=400)   # (t, A) of the gripper servo
         self.grip_torque_limit = None           # gripper torque_limit state (0.1 % units), if exported
         self.cancel_check = lambda: False
+        self.abort_check = lambda: ""   # a reason stops the arm's motion (e.g. the carried cube fell)
         self.gripper_floor = None  # rad; every gripper goal is clamped to >= this (see soft_grasp.py)
         self.active = {}        # controller -> client goal handle
         cg = callback_group
@@ -297,6 +298,10 @@ class Motion:
             if self.cancel_check():
                 self.stop_all()
                 raise Canceled()
+            why = self.abort_check() if ctrl == "arm" else ""
+            if why:
+                self.stop_all()
+                raise MotionError(why)
             if monitor is not None:
                 new = self.samples_since("arm" if ctrl == "arm" else "gripper", last)
                 if new:

@@ -50,7 +50,24 @@ ros2 launch so101_moveit_config demo.launch.py camera:=true top_camera:=true   #
   - The launch file then publishes `base_link` → `top_camera_optical_frame`.
   - `--overlay` draws the arm's TF frames into the image. It writes to `~/so101_data`, never to the repo.
   - 2026-12-15: 15 markers on 8 cubes, 1.9 px median; the arm's frames land on the arm in the image. A C270 has no field-of-view spec precise enough to pin the focal length; f and the distance trade off a little (870–910 px over two runs).
-  - Run it again whenever the camera moves.
+  - Run it again whenever the camera moves. (2026-12-17: the camera had been bumped; the table grid projected a few cm off.)
+
+### Cubes from the top camera
+
+```bash
+ros2 launch so101_moveit_config demo.launch.py use_mock_hardware:=false camera:=true cubes:=tags top_camera:=true
+ros2 launch so101_perception top_camera.launch.py cubes:=tags        # the top camera alone
+```
+
+- With `cubes:=tags` (or `true`) and a calibration, a second `cube_detector_node.py` (`top_cube_detector`) runs on the top camera. It publishes `/top_camera/cubes/detections`, `/top_camera/cubes/tracked` and the overlay `/top_camera/cubes/compressed`. It publishes no TF and no markers of its own.
+- It reads `/top_camera/image_full/compressed`: the camera's own 1280×720 MJPG frames, passed on undecoded. The stickers are only 14 px wide at 640×360. In a synthetic test (30 random cube poses, ideal calibration), 1280 px gave 0.4 mm median and 0.5 mm max centre error; 640 px gave 1.0 mm median and 21 mm max.
+- The camera model is pinhole (`camera_model`, or taken from the calibration's `distortion_model`). The geometry is the same as the wrist camera's (`cube_detection.marker_poses(..., model="pinhole")`).
+- **Fusion:** the wrist detector subscribes to `/top_camera/cubes/detections` (`secondary_topic`) and feeds them into its own filter. `/cubes/tracked` then follows a cube the wrist camera cannot see: while the arm moves, outside the wrist view, after a place. A top detection is used only when all of these hold:
+  - the wrist camera has not seen that cube for `secondary_holdoff_s` (1 s);
+  - it is snapped to the table;
+  - it is not within `gripper_clear_m` (5 cm, xy) of the gripper;
+  - its weight is scaled by `secondary_weight` (0.5).
+- A track made only of top-camera views is never *stable* (score < 0.5), so a pick still needs the wrist camera's own views, as before.
 
 ## ArUco cubes
 
@@ -179,3 +196,11 @@ Known limits:
 
 - **Phase 5:** object detection beyond markers; outputs consumed by the Behavior Tree.
 - Confidence / uncertainty outputs beyond the cubes (which have a confidence and spread, above), needed for the confidence-based handover trigger studied in phase 7.
+
+### Calibrating the top camera without the wrist camera
+
+`scripts/top_camera_held_calib.py`: the arm holds a stickered cube and shows it to the camera in about 30 poses; the camera pose, its focal length and how the cube sits in the jaws are solved together. `collect` **moves the arm**; `solve` prints the residuals and a half-split check (two halves of the poses solved separately). Do not use a result whose halves disagree by more than ~5 mm.
+
+2026-12-22, 29 poses: 0.9 mm median residual, halves 4 mm apart, focal length 1374 px at 1280 (data sheet: ~1411). The first calibration (2026-12-15) had 1820 px, which was wrong.
+
+`scripts/table_tags.py` finds the camera's pose from four tags taped to the table (`tools/make_table_tags.py` prints them), wherever the camera is moved. Tested on rendered images only; not yet used by a launch file.

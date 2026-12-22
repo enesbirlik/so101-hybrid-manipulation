@@ -56,6 +56,7 @@ def generate_launch_description():
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare("so101_perception"), "launch", "top_camera.launch.py"]),
+            launch_arguments={"cubes": LaunchConfiguration("cubes")}.items(),
             condition=IfCondition(LaunchConfiguration("top_camera")),
         ),
         Node(

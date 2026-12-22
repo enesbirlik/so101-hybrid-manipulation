@@ -12,8 +12,9 @@ Per cube, CubeTrack keeps the last `window` observations that agree with each ot
 - gating: an observation farther than `jump_mm` / `jump_deg` from the estimate is held back as a
   candidate. `confirm` candidates in a row that agree with each other mean the cube was moved:
   the track restarts from them. A single stray frame is dropped once a good one arrives.
-- stable: at least `min_obs` observations, spread within `stable_mm` and `stable_deg`, and no
-  candidates pending (nothing suggests the cube just moved).
+- stable: at least `min_obs` observations, spread within `stable_mm` and `stable_deg`, no
+  candidates pending (nothing suggests the cube just moved), and at least one observation from the
+  primary (wrist) camera: the fixed top camera's views alone never make a track stable.
 - spread: RMS distance (xy) of the observations from the estimate, and RMS yaw deviation; the
   per-frame face disagreement is folded in, so one consistent face does not look perfect.
 """
@@ -34,6 +35,7 @@ class Observation:
     weight: float = 1.0       # per-frame confidence
     face_spread: float = 0.0  # m
     face_spread_yaw: float = 0.0
+    secondary: bool = False   # from the fixed top camera: keeps the track alive, never makes it stable
 
 
 @dataclass
@@ -116,6 +118,7 @@ class CubeTrack:
     @property
     def stable(self):
         return (self.n_obs >= self.p.min_obs and not self.pending
+                and any(not o.secondary for o in self.obs)
                 and self.spread <= self.p.stable_mm / 1000 and self.spread_yaw <= np.radians(self.p.stable_deg))
 
     @property

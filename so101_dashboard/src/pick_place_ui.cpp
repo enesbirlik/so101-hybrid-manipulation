@@ -167,6 +167,116 @@ std::string reach_problem(const ReachTable & table, float x, float y, bool place
   return buf;
 }
 
+SceneHit pick_scene(const Ray & ray, const std::vector<PickBox> & boxes, float table_z)
+{
+  SceneHit out;
+  float nearest = 1e9f;
+  for (const PickBox & b : boxes) {
+    // in the cube's own frame, the box enlarged a little: they are small on screen
+    const float cs = std::cos(-b.yaw), sn = std::sin(-b.yaw);
+    const auto to_cube = [&](Vector3 v) {return Vector3{cs * v.x - sn * v.y, sn * v.x + cs * v.y, v.z};};
+    const Vector3 & o = ray.position;
+    const Ray local{to_cube(Vector3{o.x - b.position[0], o.y - b.position[1], o.z - b.position[2]}),
+      to_cube(ray.direction)};
+    const float h = b.edge * 0.5f * 1.3f;
+    const RayCollision hit = GetRayCollisionBox(local, BoundingBox{Vector3{-h, -h, -h}, Vector3{h, h, h}});
+    if (hit.hit && hit.distance < nearest) {
+      nearest = hit.distance;
+      out.cube = b.index;
+      out.cube_x = b.position[0];
+      out.cube_y = b.position[1];
+    }
+  }
+  if (std::abs(ray.direction.z) > 1e-6f) {
+    const float t = (table_z - ray.position.z) / ray.direction.z;
+    if (t > 0 && t < nearest) {   // a cube nearer than the table point behind it wins
+      out.cube = -1;
+      out.table = true;
+      out.x = ray.position.x + t * ray.direction.x;
+      out.y = ray.position.y + t * ray.direction.y;
+    }
+  }
+  return out;
+}
+
+std::string select_at(State & state, const SceneHit & hit)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  CubeSelection & sel = state.selection;
+  const bool holding = !state.holding.cube.empty();
+  const int held = cube_index(state.holding.cube);
+  char buf[160];
+  sel.message.clear();
+  if (!holding) {
+    if (hit.cube >= 0) {
+      if (hit.cube != sel.cube) {
+        sel.fast_target = false;
+      }
+      sel.cube = hit.cube;
+      snprintf(buf, sizeof(buf), "selected K%d", hit.cube);
+    } else if (hit.table && sel.fast && sel.cube >= 0) {
+      // fast move: where the selected cube goes
+      const std::string problem = reach_problem(state.reach, hit.x, hit.y, true);
+      if (!problem.empty()) {
+        sel.message = problem;
+        sel.message_at = now_s();
+        return "refused: " + problem;
+      }
+      sel.fast_target = true;
+      sel.fx = hit.x;
+      sel.fy = hit.y;
+      snprintf(buf, sizeof(buf), "fast target %.1f, %.1f cm", hit.x * 100.0f, hit.y * 100.0f);
+    } else {
+      sel.cube = -1;
+      sel.fast_target = false;
+      if (hit.table) {
+        sel.has_click = true;
+        sel.cx = hit.x;
+        sel.cy = hit.y;
+      }
+      snprintf(buf, sizeof(buf), "deselected");
+    }
+    return buf;
+  }
+  if (hit.cube >= 0) {
+    if (hit.cube == held) {
+      sel.message = "K" + std::to_string(held) + " is the held cube";
+    } else {
+      // the held cube goes down on top of it: the same place band as a place on the table
+      // (2026-11-24: a stack on a cube at 38 cm was offered and the pick node refused it)
+      const std::string problem = reach_problem(state.reach, hit.cube_x, hit.cube_y, true);
+      sel.has_target = false;
+      if (!problem.empty()) {
+        sel.stack_on = -1;
+        sel.message = "cannot stack on K" + std::to_string(hit.cube) + ": " + problem;
+        return sel.message;
+      }
+      sel.stack_on = hit.cube;
+      snprintf(buf, sizeof(buf), "stack target K%d", hit.cube);
+      return buf;
+    }
+  } else if (hit.table) {
+    const std::string problem = reach_problem(state.reach, hit.x, hit.y, true);
+    if (problem.empty()) {
+      sel.has_target = true;
+      sel.x = hit.x;
+      sel.y = hit.y;
+      sel.stack_on = -1;
+      snprintf(buf, sizeof(buf), "place target %.1f, %.1f cm", hit.x * 100.0f, hit.y * 100.0f);
+      return buf;
+    }
+    sel.message = problem;
+    sel.has_target = false;
+    sel.stack_on = -1;
+  } else {
+    sel.has_target = false;
+    sel.stack_on = -1;
+    return "target cleared";
+  }
+  sel.message_at = now_s();
+  return "refused: " + sel.message;
+}
+
 bool pick_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
@@ -336,6 +446,13 @@ bool start_fast(TaskRunner & tasks, int cube, float x, float y)
   return !tool.empty() && tasks.start_process("FAST K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
 }
 
+bool start_show(TaskRunner & tasks)
+{
+  static const std::string script =
+    ament_index_cpp::get_package_prefix("so101_bringup") + "/lib/so101_bringup/so101_showcase.py";
+  return tasks.start_process("SHOW", {script, "--go", "--loops", "2", "--scale", "1.05"});
+}
+
 bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only)
 {
   const std::string tool = manipulation_tool("so101_topple");
@@ -490,6 +607,44 @@ void draw_cube_section(State & state, TaskRunner & tasks)
   if (ui.node_state) {
     ImGui::SameLine();
     ImGui::TextColored(ui.node_busy ? theme::AMBER : theme::DIM, ui.node_busy ? " busy" : " idle");
+  }
+
+  // which camera the cubes come from, and how well the top camera agrees with the arm
+  {
+    CameraCheck check;
+    bool top, any;
+    std::string dropped, dropped_phase;
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      check = state.camera_check;
+      top = state.cubes_from_top;
+      any = !state.tracked.empty() || !state.cubes.empty();
+      dropped = state.pick_node.dropped_cube;
+      dropped_phase = state.pick_node.dropped_phase;
+    }
+    if (any) {
+      ImGui::TextColored(theme::DIM, "SEEN BY  ");
+      ImGui::SameLine();
+      ImGui::TextColored(theme::TEXT, "%s", top ? "top camera" : "wrist camera");
+      float dx = 0.0f, dy = 0.0f;
+      if (top && check.mean(dx, dy)) {
+        ImGui::SameLine();
+        ImGui::TextColored(check.moved() ? theme::ALERT : theme::DIM, "(%+.0f, %+.0f mm from the arm)", dx * 1000, dy * 1000);
+        tooltip("where the camera reads a cube minus where the arm put it, mean of the last places (up to 3)");
+      }
+    }
+    if (check.moved()) {
+      ImGui::PushStyleColor(ImGuiCol_Text, theme::ALERT);
+      ImGui::TextWrapped("TOP CAMERA MOVED? It disagrees with the arm: calibrate it again (top_camera_held_calib.py)");
+      ImGui::PopStyleColor();
+    }
+    if (!dropped.empty()) {
+      const int k = cube_index(dropped);
+      ImGui::PushStyleColor(ImGuiCol_Text, theme::ALERT);
+      ImGui::TextWrapped("DROPPED %s (%s): pick it again", k >= 0 ? ("K" + std::to_string(k)).c_str() : dropped.c_str(),
+        dropped_phase.c_str());
+      ImGui::PopStyleColor();
+    }
   }
 
   // held cube

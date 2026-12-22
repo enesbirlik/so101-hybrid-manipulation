@@ -314,6 +314,37 @@ def held(measured_deg: float, command_deg: float, p: SoftGraspParams, current_ma
     return state == HELD, why
 
 
+def lost(measured_deg: float, command_deg: float, held_deg: float, p: SoftGraspParams,
+         current_ma: float = float("nan")) -> bool:
+    """Has a cube that was held at `held_deg` left the jaws? They closed by more than half of the way to
+    where empty jaws stop, and the squeezing current is gone (NaN: mock, angle only). Measured against
+    this hold, not grip_state()'s fixed margins: a wooden cube reads 11.8 deg / 110 mA and 9.1 deg / 6 mA
+    after it fell, but EMPTY needs the last 0.15 deg (missed by 0.04 deg on the real arm, 2026-12-22)."""
+    empty_at = command_deg + p.empty_deadband_deg
+    closed = measured_deg < (empty_at + max(held_deg, empty_at)) / 2
+    return closed and (math.isnan(current_ma) or current_ma < p.held_current_ma)
+
+
+class DropWatch:
+    """The cube left the jaws while it is being held or carried: lost() without a break for `confirm_s`
+    (one bad sample or a jolt of the arm is not a drop)."""
+
+    def __init__(self, confirm_s: float = 0.25):
+        self.confirm_s = confirm_s
+        self.since = None
+
+    def reset(self):
+        self.since = None
+
+    def update(self, t: float, is_lost: bool) -> bool:
+        if not is_lost:
+            self.since = None
+            return False
+        if self.since is None:
+            self.since = t
+        return t - self.since >= self.confirm_s
+
+
 def simulated_measurement(commanded_deg: float, actual_deg: float, sim_contact_deg: float) -> float:
     """Mock hardware has no contact: pretend a cube blocks the jaws at sim_contact_deg."""
     if math.isnan(sim_contact_deg):

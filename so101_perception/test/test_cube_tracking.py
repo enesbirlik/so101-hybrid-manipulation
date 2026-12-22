@@ -88,3 +88,23 @@ def test_tracker_forgets_old_cubes():
     tracker.update(3, obs(9.0, 0.3, 0.1, 0))
     assert tracker.forget(5.0, now=10.0) == [0]
     assert list(tracker.tracks) == [3]
+
+
+def test_secondary_only_never_stable():
+    """Top-camera observations keep a track alive and move it, but only a wrist view makes it stable."""
+    track = ct.CubeTrack()
+    for i in range(10):
+        track.update(ct.Observation(i * 0.1, np.array([0.25, 0.05, 0.015]), 0.1, 0.4, secondary=True))
+    assert track.n_obs == 10 and not track.stable and track.confidence < 0.5
+    assert np.allclose(track.centre[:2], [0.25, 0.05])
+    track.update(obs(1.1, 0.25, 0.05, np.degrees(0.1)))
+    assert track.stable
+
+
+def test_secondary_follows_moved_cube():
+    """After a place the top camera's views restart the track at the new spot."""
+    rng = np.random.default_rng(3)
+    track = noisy_track(rng, 10, centre=(0.25, 0.05))
+    for i in range(4):
+        track.update(ct.Observation(2 + i * 0.1, np.array([0.20, -0.08, 0.015]), 0.0, 0.3, secondary=True))
+    assert np.linalg.norm(track.centre[:2] - [0.20, -0.08]) < 0.002 and not track.stable

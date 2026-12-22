@@ -98,6 +98,9 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--session", default=None, help="raw session folder name (default: timestamp)")
     ap.add_argument("--fast-args", default="", help="extra arguments for so101_fast_pick (sim: --no-bias)")
+    ap.add_argument("--max-fails", type=int, default=3,
+                    help="stop after this many failed episodes in a row (real arm: keep 3; sim: higher, "
+                         "the world resets the cube anyway)")
     ap.add_argument("--on-lost", default="", help="std_srvs/Trigger service called when the cube is lost "
                     "(sim: /so101_sim_world/reset puts it back), instead of counting a failure")
     ap.add_argument("--sim-world", default="", help="MuJoCo world node (e.g. /so101_sim_world): before every episode "
@@ -105,7 +108,11 @@ def main():
                     "disc at the sampled target, so the demo sees where to place")
     ap.add_argument("--before-episode", default="", help="std_srvs/Trigger service called before every episode "
                     "(e.g. /so101_sim_world/randomize); its message is stored in meta.json")
+    ap.add_argument("--fixed-target", default="", help="x,y cm: every recorded episode places the cube here (mark it on "
+                    "the table, e.g. a paper disc); when the cube is near it, an unrecorded reset move first "
+                    "carries it to a random free point at least 8 cm away")
     a = ap.parse_args()
+    fixed = tuple(float(v) for v in a.fixed_target.split(",")) if a.fixed_target else None
     cube = a.cube if a.cube.startswith("cube_") else f"cube_{a.cube}"
     cams = {}
     for c in a.cameras.split(","):
@@ -229,7 +236,7 @@ def main():
     os.makedirs(sess_dir, exist_ok=True)
     with open(os.path.join(sess_dir, "session.json"), "w") as f:
         json.dump(dict(cube=cube, fps=a.fps, joints=JOINTS, cameras=cams, scale=a.scale, task=a.task,
-                       units="rad", state="measured /joint_states", action="controller reference"), f, indent=1)
+                       fixed_target_cm=list(fixed) if fixed else None, units="rad", state="measured /joint_states", action="controller reference"), f, indent=1)
     rng = np.random.default_rng(a.seed)
     from ament_index_python.packages import get_package_prefix
     fast = os.path.join(get_package_prefix("so101_manipulation"), "lib", "so101_manipulation", "so101_fast_pick")
@@ -243,7 +250,7 @@ def main():
     ep, fails, saved_ok = 0, 0, 0
     prev_place = None
     try:
-        while ep < a.episodes and fails < 3:
+        while ep < a.episodes and fails < a.max_fails:
             with lock:
                 cubes = dict(latest["cubes"])
             if cube not in cubes:
@@ -264,7 +271,25 @@ def main():
             if a.sim_world:
                 here = sample_target(rng, here, others, min_move_cm=0.0)
                 start_yaw = round(float(rng.uniform(-45, 45)), 1)
-            target = sample_target(rng, here, others)
+            if fixed is not None:
+                if math.hypot(here[0] - fixed[0], here[1] - fixed[1]) < 8.0:
+                    spot = sample_target(rng, here, others + [fixed], clear_cm=8.0)
+                    if spot is None:
+                        raise SystemExit("no free reset point in the place band")
+                    r = subprocess.run([fast, cube, str(spot[0]), str(spot[1]), "--scale", str(a.scale)]
+                                       + a.fast_args.split(), capture_output=True, text=True)
+                    rlast = (r.stdout.strip().splitlines() or [""])[-1]
+                    print(f"reset {here[0]:.1f},{here[1]:.1f} -> {spot[0]},{spot[1]}: {rlast[:60]}", flush=True)
+                    if not rlast.startswith("OK"):
+                        prev_place = None
+                        fails += 1
+                        time.sleep(1.0)
+                        continue
+                    here = spot
+                    time.sleep(0.5)
+                target = fixed
+            else:
+                target = sample_target(rng, here, others)
             if target is None:
                 raise SystemExit("no free target in the place band")
             if a.sim_world:
@@ -327,7 +352,7 @@ def main():
             ok = last.startswith("OK") and (err is None or err <= a.max_err_mm)
             meta = dict(episode=ep, cube=cube, start_cm=[round(here[0], 1), round(here[1], 1)], start_yaw_deg=start_yaw,
                         target_shown=bool(a.sim_world),
-                        target_cm=list(target), success=ok, chain=last, frames=nfr,
+                        target_cm=list(target), fixed_target=fixed is not None, success=ok, chain=last, frames=nfr,
                         duration_s=round(rec.rows[-1][0], 2), placed_seen_cm=placed, placed_truth_cm=placed_truth,
                         err_mm=None if err is None or math.isinf(err) else round(err, 1), task=a.task,
                         max_image_age_s=round(float(np.max([r[3] for r in rec.rows])), 3))

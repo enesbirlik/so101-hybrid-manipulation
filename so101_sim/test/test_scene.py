@@ -105,3 +105,17 @@ def test_detector_finds_rendered_cubes(urdf, hand_eye):
         p, yaw, _ = sim.cube_pose(c.name)
         assert np.linalg.norm(est[c.k].centre[:2] - p[:2]) < 0.002
         assert abs((est[c.k].yaw - yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4) < math.radians(1.0)
+
+
+@pytest.mark.parametrize("k", [50, 57, 64])
+def test_tag_face_texture_holds_its_marker(k):
+    """Wooden tag cube faces: the ArUco id is readable on all six faces of the texture grid."""
+    import cv2
+    img = scene.tag_face_texture(k)
+    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY) if img.ndim == 3 else img
+    dictionary = cv2.aruco.getPredefinedDictionary(scene.TAG_DICT)
+    if hasattr(cv2.aruco, "ArucoDetector"):
+        _, ids, _ = cv2.aruco.ArucoDetector(dictionary).detectMarkers(gray)
+    else:
+        _, ids, _ = cv2.aruco.detectMarkers(gray, dictionary)
+    assert ids is not None and ids.ravel().tolist() == [k] * 6   # one sticker per face

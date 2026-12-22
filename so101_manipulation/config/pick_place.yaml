@@ -94,6 +94,7 @@ cube_pick_place:
     held_current_ma: 12.0  # held: or the gripper current at/above this (real arm: 13-20 mA with the cube, 6 empty)
     empty_current_ma: 10.0  # empty: current below this
     current_window_s: 0.3  # the current is averaged over this
+    drop_confirm_s: 0.25          # held cube: dropped after the jaws read empty for this long
     grip_settle_s: 0.4  # wait after the close before judging the grip
     hold_ramp_s: 0.15  # time to move the command to the hold target
     grasp_retries: 1  # retries after a contact outside the window

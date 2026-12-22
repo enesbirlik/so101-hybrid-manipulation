@@ -138,6 +138,7 @@ def main():
     from trajectory_msgs.msg import JointTrajectoryPoint
     from vision_msgs.msg import Detection3DArray
 
+    from so101_manipulation.cube_tracker import cube_topics
     from so101_manipulation.grasp import GraspPlanner
     from so101_manipulation.kinematics import ArmModel
 
@@ -180,8 +181,12 @@ def main():
         if "gripper" in m.name:
             grip["deg"] = math.degrees(m.position[m.name.index("gripper")])
 
-    n.create_subscription(Detection3DArray, "/cubes/tracked", on_tracked, 10)
-    n.create_subscription(Detection3DArray, "/cubes/detections", on_raw, 10)
+    tracked_topic, detections_topic, top = cube_topics(n)
+    if top:
+        a.closeup_s = 0.0      # the arm over the cube hides most of it from the top camera: no close-up
+        print("no wrist camera: the top camera's cubes, no close-up", flush=True)
+    n.create_subscription(Detection3DArray, tracked_topic, on_tracked, 10)
+    n.create_subscription(Detection3DArray, detections_topic, on_raw, 10)
     n.create_subscription(JointState, "/joint_states", on_js, 50)
     n.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state",
                           lambda m: state.update(names=list(m.joint_names), q=list(m.feedback.positions)), 10)

@@ -40,6 +40,8 @@ install/so101_bt/lib/so101_bt/so101_bt_run -set place_x_cm=18 -set place_y_cm=12
 - Every transition prints to the console; a `.btlog` goes to `~/so101_data/bt/` for replay in
   [Groot2](https://www.behaviortree.dev/groot/), which can also attach live on port 1667
   (`-groot-port 0` turns it off).
+- A cube that falls out on the way is looked for and picked again (once); any other failed place is tried again
+  with the cube still in hand. Real arm, 2026-12-22, jaws opened on purpose during the carry: SUCCESS after 39 s.
 - Ctrl-C halts the tree, which cancels the running goal.
 
 In the sim (`ROS_DOMAIN_ID=42`, mock hardware with `sim_servo:=true`, `so101_sim` world, detector,

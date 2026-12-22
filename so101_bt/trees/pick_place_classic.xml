@@ -9,18 +9,25 @@
   Reading the tree:
     Sequence              runs its children in order, stops at the first FAILURE
     RetryUntilSuccessful  runs its child again after a FAILURE, up to num_attempts times
+    _skipIf               the node is passed over while the condition holds: a failed place is tried
+                          again with the cube in hand, and only a dropped cube is looked for again
     {key}                 a blackboard entry: Overview writes {cube_id}, PickCube reads it
 -->
 <root BTCPP_format="4" main_tree_to_execute="PickPlaceClassic">
   <BehaviorTree ID="PickPlaceClassic">
     <Sequence name="PickPlace">
-      <RetryUntilSuccessful name="LookAndPickRetry" num_attempts="2">
-        <Sequence name="LookAndPick">
-          <Overview name="Look" prefer="{cube}" cube_id="{cube_id}" cube_count="{cube_count}"/>
-          <PickCube name="Pick" cube_id="{cube_id}" failed_phase="{pick_failed_phase}"/>
+      <Script name="NothingHeld" code="need_pick:=true"/>
+      <RetryUntilSuccessful name="CarryRetry" num_attempts="2">
+        <Sequence name="PickAndCarry">
+          <RetryUntilSuccessful name="LookAndPickRetry" num_attempts="2" _skipIf="!need_pick">
+            <Sequence name="LookAndPick">
+              <Overview name="Look" prefer="{cube}" cube_id="{cube_id}" cube_count="{cube_count}"/>
+              <PickCube name="Pick" cube_id="{cube_id}" failed_phase="{pick_failed_phase}"/>
+            </Sequence>
+          </RetryUntilSuccessful>
+          <PlaceCube name="Place" x_cm="{place_x_cm}" y_cm="{place_y_cm}" dropped="{need_pick}"/>
         </Sequence>
       </RetryUntilSuccessful>
-      <PlaceCube name="Place" x_cm="{place_x_cm}" y_cm="{place_y_cm}"/>
     </Sequence>
   </BehaviorTree>
 </root>

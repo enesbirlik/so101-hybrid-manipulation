@@ -88,6 +88,7 @@ struct CameraFrame
 struct ImageFeed
 {
   std::string topic;           // chosen in the panel; empty = the preferred one once it appears
+  bool stand_in = false;       // CAMERA shows the top camera because there is no wrist camera
   bool shown = true;           // panel closed: no subscription, no decoding
   CameraFrame frame;
   RateMeter rate;
@@ -126,18 +127,44 @@ struct Ghost
   double received = -1.0;
 };
 
-// A cube from /cubes/tracked (the detector's filter, or the FAKE cube on mock), in base_link.
-// The wrist camera's intrinsics (/wrist_camera/camera_info: equidistant fisheye), to put the cubes
-// into the image (click to select in the CAMERA panel).
+// A camera's intrinsics (/wrist_camera/camera_info: equidistant fisheye; /top_camera/camera_info:
+// pinhole), to put the cubes into its image and turn a click into a cube or a table point.
 struct CameraModel
 {
   bool valid = false;
+  bool pinhole = false;
   std::string frame;
   int width = 0, height = 0;
   double fx = 0, fy = 0, cx = 0, cy = 0;
   double d[4] = {0, 0, 0, 0};
 };
 
+// How far the top camera reads a just-placed cube from where the arm put it (its own check: a large
+// offset over several places means the camera was moved since its calibration).
+struct CameraCheck
+{
+  static constexpr float WARN_M = 0.015f;
+  uint64_t placed_seq = 0;                   // the place already compared
+  std::deque<std::array<float, 2>> offsets;  // camera - arm [m], newest last, at most 3
+  // the mean offset; false when nothing was compared yet
+  bool mean(float & dx, float & dy) const
+  {
+    dx = dy = 0.0f;
+    for (const auto & o : offsets) {
+      dx += o[0] / static_cast<float>(offsets.size());
+      dy += o[1] / static_cast<float>(offsets.size());
+    }
+    return !offsets.empty();
+  }
+  bool moved() const
+  {
+    float dx, dy;
+    return offsets.size() >= 2 && mean(dx, dy) && std::hypot(dx, dy) > WARN_M;
+  }
+};
+
+// A cube from /cubes/tracked (the detector's filter, or the FAKE cube on mock), in base_link; from
+// /top_camera/cubes/tracked while nothing publishes /cubes/tracked (no wrist camera).
 struct TrackedCube
 {
   std::array<float, 3> position{};
@@ -181,6 +208,8 @@ struct PickNodeState
   std::string last_action;  // the last finished pick/place ("last" object), its cube and outcome
   std::string last_cube;
   bool last_success = false;
+  std::string dropped_cube;    // "dropped" object: the cube the jaws lost, cleared by the next pick
+  std::string dropped_phase;
 };
 
 // What the dashboard believes is between the jaws: from the PickCube / PlaceCube results, or from
@@ -272,7 +301,12 @@ struct State
   LineMarker fov;
   std::map<int, CubeMarker> cubes;     // by cube index
   std::map<int, TrackedCube> tracked;  // by cube index, the last /cubes/tracked
-  CameraModel camera_model;
+  std::array<CameraModel, N_FEEDS> camera_models;   // FEED_WRIST, FEED_TOP
+  double wrist_cubes_at = -1.0;        // now_s() of the last /cubes/tracked or /cubes/markers message
+  bool cubes_from_top = false;         // the cubes come from the top camera's detector
+  CameraCheck camera_check;
+  float table_top = 0.0f;              // z of the drawn table (GUI thread only)
+  std::deque<std::array<float, 3>> test_camera_clicks;   // test hook: click the top camera image here (base_link)
   PickNodeState pick_node;
   Holding holding;
   PlacedResult placed;
@@ -299,7 +333,11 @@ private:
   void on_joint_states(const sensor_msgs::msg::JointState & msg);
   void on_dynamic_joint_states(const control_msgs::msg::DynamicJointState & msg);
   void on_image(const sensor_msgs::msg::CompressedImage & msg, int feed);
-  void on_tracked(const vision_msgs::msg::Detection3DArray & msg);
+  void on_tracked(const vision_msgs::msg::Detection3DArray & msg, bool top);
+  void on_markers(const visualization_msgs::msg::MarkerArray & msg, bool top);
+  // Which detector the cubes come from: the wrist's, or the top camera's while the wrist's is silent.
+  // False: ignore this message. state_.mutex held.
+  bool use_cubes(bool top);
   void on_pick_state(const std_msgs::msg::String & msg);
   // Lists image topics and follows the camera panel's choice.
   void refresh_image_topics();
@@ -311,9 +349,9 @@ private:
   std::array<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr, N_FEEDS> image_sub_;
   std::array<std::string, N_FEEDS> subscribed_image_topic_;
   rclcpp::Subscription<visualization_msgs::msg::Marker>::SharedPtr fov_sub_;
-  rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr cubes_sub_;
-  rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr tracked_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
+  rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr cubes_sub_, top_cubes_sub_;
+  rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr tracked_sub_, top_tracked_sub_;
+  std::array<rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr, N_FEEDS> camera_info_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr pick_state_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr reach_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr test_sub_;

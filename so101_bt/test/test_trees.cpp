@@ -31,6 +31,46 @@ TEST_F(Trees, AllTreesLoad)
   EXPECT_GT(n, 0);
 }
 
+// The classical tree with stand-in leaves: the first PlaceCube fails, as a drop or otherwise.
+static void run_classic(bool dropped, int & picks, int & places)
+{
+  BT::BehaviorTreeFactory factory;
+  picks = places = 0;
+  factory.registerSimpleAction("Overview", [](BT::TreeNode & n) {
+      n.setOutput("cube_id", std::string("cube_1"));
+      return BT::NodeStatus::SUCCESS;
+    }, {BT::InputPort<std::string>("prefer"), BT::OutputPort<std::string>("cube_id"), BT::OutputPort<int>("cube_count")});
+  factory.registerSimpleAction("PickCube", [&](BT::TreeNode &) {++picks; return BT::NodeStatus::SUCCESS;},
+    {BT::InputPort<std::string>("cube_id"), BT::OutputPort<std::string>("failed_phase")});
+  factory.registerSimpleAction("PlaceCube", [&](BT::TreeNode & n) {
+      const bool ok = ++places > 1;
+      n.setOutput("dropped", !ok && dropped);
+      return ok ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    }, {BT::InputPort<double>("x_cm"), BT::InputPort<double>("y_cm"), BT::OutputPort<bool>("dropped")});
+  auto blackboard = BT::Blackboard::create();
+  blackboard->set("cube", std::string(""));
+  blackboard->set("place_x_cm", 20.0);
+  blackboard->set("place_y_cm", 0.0);
+  auto tree = factory.createTreeFromFile(std::string(TREES_DIR) + "/pick_place_classic.xml", blackboard);
+  EXPECT_EQ(tree.tickWhileRunning(), BT::NodeStatus::SUCCESS);
+}
+
+TEST(ClassicTree, PicksADroppedCubeAgain)
+{
+  int picks, places;
+  run_classic(true, picks, places);
+  EXPECT_EQ(picks, 2);
+  EXPECT_EQ(places, 2);
+}
+
+TEST(ClassicTree, KeepsTheHeldCubeAfterAnotherFailure)
+{
+  int picks, places;
+  run_classic(false, picks, places);
+  EXPECT_EQ(picks, 1);
+  EXPECT_EQ(places, 2);
+}
+
 TEST(Overview, PrefersRequestedCube)
 {
   const auto c = so101_bt::Overview::choose(

@@ -79,6 +79,7 @@ def main():
     from trajectory_msgs.msg import JointTrajectoryPoint
     from vision_msgs.msg import Detection3DArray
 
+    from so101_manipulation.cube_tracker import cube_topics
     from so101_manipulation.grasp import GraspPlanner
     from so101_manipulation.kinematics import ArmModel
 
@@ -92,7 +93,7 @@ def main():
                 p = d.results[0].pose.pose.position
                 cubes[d.results[0].hypothesis.class_id] = (np.array([p.x, p.y, p.z]), time.time())
 
-    n.create_subscription(Detection3DArray, "/cubes/detections", on_det, 10)
+    n.create_subscription(Detection3DArray, cube_topics(n)[1], on_det, 10)
     n.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state",
                           lambda m: state.update(names=list(m.joint_names), q=list(m.feedback.positions)), 10)
     n.create_subscription(String, "/cube_pick_place/state", lambda m: node_state.update(json.loads(m.data)),

@@ -94,6 +94,21 @@ def cube_key(cube_id) -> str:
     return f"cube_{int(s)}"
 
 
+def cube_topics(node, wait_s=2.0, sleep=time.sleep):
+    """(tracked topic, detections topic, True when it is the top camera): the wrist camera's detector, or
+    the fixed top camera's while nothing publishes the wrist's. For the helper commands."""
+    end = time.monotonic() + wait_s
+    while True:
+        if node.count_publishers("/cubes/detections"):
+            return "/cubes/tracked", "/cubes/detections", False
+        if time.monotonic() >= end:
+            break
+        sleep(0.05)
+    if node.count_publishers("/top_camera/cubes/detections"):
+        return "/top_camera/cubes/tracked", "/top_camera/cubes/detections", True
+    return "/cubes/tracked", "/cubes/detections", False
+
+
 def fold_quarter(a: float) -> float:
     return (a + math.pi / 4) % (math.pi / 2) - math.pi / 4
 

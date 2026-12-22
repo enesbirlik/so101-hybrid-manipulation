@@ -6,8 +6,8 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition, UnlessCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -28,9 +28,18 @@ def generate_launch_description():
         DeclareLaunchArgument("wood", default_value="false",
                               description="wooden cubes (camera side cubes:=wood): adds config/pick_place_wood.yaml "
                                           "(longer waits for the slower marker-less detector)"),
+        DeclareLaunchArgument("camera", default_value="wrist", choices=["wrist", "top"],
+                              description="top: pick with the fixed top camera alone (config/pick_place_top.yaml; "
+                                          "needs top_camera.launch.py cubes:=tags)"),
         Node(
             package="so101_manipulation", executable="pick_place", name="cube_pick_place", output="screen",
-            condition=UnlessCondition(arg("wood")),
+            condition=IfCondition(PythonExpression(["'", arg("camera"), "' == 'top'"])),
+            parameters=[arg("params_file"),
+                        PathJoinSubstitution([FindPackageShare("so101_manipulation"), "config", "pick_place_top.yaml"])],
+        ),
+        Node(
+            package="so101_manipulation", executable="pick_place", name="cube_pick_place", output="screen",
+            condition=IfCondition(PythonExpression(["'", arg("camera"), "' == 'wrist' and '", arg("wood"), "'.lower() not in ('true', '1')"])),
             parameters=[arg("params_file"),
                         {"sim_contact_deg": ParameterValue(arg("sim_contact_deg"), value_type=float)}],
         ),

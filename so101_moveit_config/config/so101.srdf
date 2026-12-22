@@ -23,6 +23,22 @@
     <joint name="wrist_flex" value="0"/>
     <joint name="wrist_roll" value="0"/>
   </group_state>
+  <!-- over the table, jaws straight down, tip 11 cm up at 23 cm: the start of most moves -->
+  <group_state name="ready" group="arm">
+    <joint name="shoulder_pan" value="0.0000"/>
+    <joint name="shoulder_lift" value="-0.6981"/>
+    <joint name="elbow_flex" value="0.5236"/>
+    <joint name="wrist_flex" value="1.2217"/>
+    <joint name="wrist_roll" value="0.0000"/>
+  </group_state>
+  <!-- clear of the table for the cameras: the pick node's overview pose -->
+  <group_state name="look" group="arm">
+    <joint name="shoulder_pan" value="0.0000"/>
+    <joint name="shoulder_lift" value="-1.2968"/>
+    <joint name="elbow_flex" value="0.7226"/>
+    <joint name="wrist_flex" value="1.5708"/>
+    <joint name="wrist_roll" value="-1.4835"/>
+  </group_state>
   <group_state name="open" group="gripper">
     <joint name="gripper" value="0.8"/>
   </group_state>

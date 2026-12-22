@@ -358,3 +358,36 @@ def test_fast_part_does_not_train_the_baseline():
     assert len(det.hist) == 0
     det.update(1.0, 19.0, 19.5)
     assert len(det.hist) == 1
+
+
+# --- the cube falls out while it is carried --------------------------------------------------
+
+def watch(lost, dt=0.05):
+    """First time DropWatch fires on these readings, None if never."""
+    w = sg.DropWatch(0.25)
+    return next((i * dt for i, s in enumerate(lost) if w.update(i * dt, s)), None)
+
+
+def test_drop_needs_a_steady_reading():
+    assert watch([False] * 40) is None
+    assert watch(([True] * 4 + [False]) * 8) is None      # jolts
+    t = watch([False] * 10 + [True] * 10)
+    assert 0.74 < t < 0.81
+
+
+def test_lost_on_the_real_arm_numbers():
+    """Wooden cube, 2026-12-22: hold command 8.39 deg, 11.78 deg / 104-117 mA with the cube, 9.14 deg /
+    6-13 mA after it fell."""
+    assert not sg.lost(11.78, 8.39, 11.78, P, 104.0)
+    assert sg.lost(9.14, 8.39, 11.78, P, 8.0)
+    assert sg.lost(8.95, 8.39, 11.78, P, 6.0)
+    assert not sg.lost(9.14, 8.39, 11.78, P, 60.0)        # still squeezing something thin
+    assert not sg.lost(11.78, 8.39, 11.78, P, 6.0)        # a current dip alone
+    assert not sg.lost(28.0, 8.39, 11.78, P, 6.0)         # opening
+
+
+def test_lost_with_a_paper_cube_and_on_mock():
+    nan = float("nan")
+    assert not sg.lost(12.5, FLOOR, 12.5, P, 15.0)
+    assert not sg.lost(12.5, FLOOR, 12.5, P, nan)
+    assert sg.lost(FLOOR + P.empty_deadband_deg, FLOOR, 12.5, P, 6.0)

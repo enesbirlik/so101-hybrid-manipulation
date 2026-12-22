@@ -1,0 +1,8 @@
+# Overrides for picking with the fixed top camera ALONE (no wrist camera): pick_place.launch.py camera:=top
+# The top detector's own tracks are used, and there is no close-up at the hover: the hand is between the
+# camera and the cube there. The arm waits at the overview pose, where it does not hide the work area.
+cube_pick_place:
+  ros__parameters:
+    tracked_topic: /top_camera/cubes/tracked
+    detections_topic: /top_camera/cubes/detections
+    refine_max_iter: 0

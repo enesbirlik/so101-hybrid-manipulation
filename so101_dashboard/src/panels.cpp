@@ -318,6 +318,7 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   static const TaskButton buttons[] = {
     {"ZERO", "arm", "zero", "all joints to 0"},
     {"REST", "arm", "rest", "fold into the rest pose"},
+    {"READY", "arm", "ready", "over the table, jaws straight down"},
     {"OPEN", "gripper", "open", "open the gripper"},
     {"CLOSE", "gripper", "closed", "close the gripper"}};
   const bool online = tasks.move_group_online();
@@ -350,6 +351,41 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
     }
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("%s (%s/%s)", b.tip, b.group, b.state);
+  }
+  // SHOW: fast moves, so a second click within CONFIRM_S, like the torque
+  {
+    static double show_until = 0.0;
+    bool held;
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      held = !state.holding.cube.empty();
+    }
+    const bool armed = now < show_until;
+    const ImVec2 show_size(armed ? 250.0f : size.x, size.y);
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + show_size.x <
+      ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x)
+    {
+      ImGui::SameLine();
+    }
+    ImGui::BeginDisabled(held);
+    if (armed) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme::AMBER.x, theme::AMBER.y, theme::AMBER.z, 0.35f));
+      ImGui::PushStyleColor(ImGuiCol_Border, theme::AMBER);
+    }
+    const bool pressed = ImGui::Button(armed ? "HANDS OFF - CLICK AGAIN" : "SHOW", show_size);
+    if (armed) {
+      ImGui::PopStyleColor(2);
+    }
+    if (pressed) {
+      if (armed) {
+        start_show(tasks);
+        show_until = 0.0;
+      } else {
+        show_until = now + CONFIRM_S;
+      }
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("the choreography, two loops: FAST, and it does not see people (so101_showcase.py)");
   }
   ImGui::EndDisabled();
 
@@ -486,12 +522,20 @@ void draw_status_bar(State & state, float height)
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
   const double now = now_s();
   double hz, last, camera_hz, torque;
+  std::string alert;   // shown here because this bar is always there, whatever panels are open
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     torque = state.torque;
     hz = state.joint_states_rate.hz(now);
     last = state.joint_states_rate.last();
-    camera_hz = state.feeds[FEED_WRIST].rate.hz(now);
+    camera_hz = std::max(state.feeds[FEED_WRIST].rate.hz(now), state.feeds[FEED_TOP].rate.hz(now));
+    if (!state.pick_node.dropped_cube.empty()) {
+      const int k = cube_index(state.pick_node.dropped_cube);
+      alert = "DROPPED " + (k >= 0 ? "K" + std::to_string(k) : state.pick_node.dropped_cube) +
+        " (" + state.pick_node.dropped_phase + ")";
+    } else if (state.camera_check.moved()) {
+      alert = "TOP CAMERA MOVED?";
+    }
   }
   const bool link = last >= 0 && now - last < STALE_S;
   const bool blink = static_cast<int>(now * 2) % 2 == 0;
@@ -511,6 +555,10 @@ void draw_status_bar(State & state, float height)
   }
   const char * domain = std::getenv("ROS_DOMAIN_ID");
   label_value("DOMAIN", domain ? domain : "0", theme::TEXT);
+  if (!alert.empty()) {
+    ImGui::SameLine(0, 30);
+    ImGui::TextColored(blink ? theme::ALERT : theme::AMBER, "! %s", alert.c_str());
+  }
 
   const std::time_t wall = std::time(nullptr);
   std::strftime(buf, sizeof(buf), "%H:%M:%S", std::localtime(&wall));

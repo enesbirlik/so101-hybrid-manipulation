@@ -142,52 +142,36 @@ RosLink::RosLink(State & state)
       }
       state_.fov.received = now_s();
     });
+  // the wrist detector's cubes, or the top camera's while the wrist's says nothing (use_cubes)
   cubes_sub_ = create_subscription<visualization_msgs::msg::MarkerArray>(
-    "/cubes/markers", 10, [this](const visualization_msgs::msg::MarkerArray & msg) {
-      std::lock_guard<std::mutex> lock(state_.mutex);
-      for (const auto & m : msg.markers) {
-        if (m.action == visualization_msgs::msg::Marker::DELETE) {
-          if (m.ns == "cubes") {
-            state_.cubes.erase(m.id);
-          }
-          continue;
-        }
-        if (m.ns == "cube_labels") {
-          state_.cubes[m.id].label = m.text;
-          continue;
-        }
-        if (m.ns != "cubes") {
-          continue;
-        }
-        auto & cube = state_.cubes[m.id];
-        cube.frame = m.header.frame_id;
-        cube.position = {static_cast<float>(m.pose.position.x), static_cast<float>(m.pose.position.y),
-          static_cast<float>(m.pose.position.z)};
-        const auto & q = m.pose.orientation;
-        cube.yaw = static_cast<float>(std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)));
-        cube.edge = static_cast<float>(m.scale.x);
-        cube.rgba = {m.color.r, m.color.g, m.color.b, m.color.a};
-      }
-    });
+    "/cubes/markers", 10, [this](const visualization_msgs::msg::MarkerArray & msg) {on_markers(msg, false);});
+  top_cubes_sub_ = create_subscription<visualization_msgs::msg::MarkerArray>(
+    "/top_camera/cubes/markers", 10, [this](const visualization_msgs::msg::MarkerArray & msg) {on_markers(msg, true);});
   tracked_sub_ = create_subscription<vision_msgs::msg::Detection3DArray>(
-    "/cubes/tracked", 10, [this](const vision_msgs::msg::Detection3DArray & msg) {on_tracked(msg);});
-  camera_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
-    "/wrist_camera/camera_info", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::CameraInfo & msg) {
-      CameraModel c;
-      c.valid = msg.k[0] > 0 && msg.width > 0;
-      c.frame = msg.header.frame_id;
-      c.width = static_cast<int>(msg.width);
-      c.height = static_cast<int>(msg.height);
-      c.fx = msg.k[0];
-      c.fy = msg.k[4];
-      c.cx = msg.k[2];
-      c.cy = msg.k[5];
-      for (size_t i = 0; i < 4 && i < msg.d.size(); ++i) {
-        c.d[i] = msg.d[i];
-      }
-      std::lock_guard<std::mutex> lock(state_.mutex);
-      state_.camera_model = c;
-    });
+    "/cubes/tracked", 10, [this](const vision_msgs::msg::Detection3DArray & msg) {on_tracked(msg, false);});
+  top_tracked_sub_ = create_subscription<vision_msgs::msg::Detection3DArray>(
+    "/top_camera/cubes/tracked", 10, [this](const vision_msgs::msg::Detection3DArray & msg) {on_tracked(msg, true);});
+  constexpr const char * INFO_TOPICS[N_FEEDS] = {"/wrist_camera/camera_info", "/top_camera/camera_info"};
+  for (int i = 0; i < N_FEEDS; ++i) {
+    camera_info_sub_[i] = create_subscription<sensor_msgs::msg::CameraInfo>(
+      INFO_TOPICS[i], rclcpp::SensorDataQoS(), [this, i](const sensor_msgs::msg::CameraInfo & msg) {
+        CameraModel c;
+        c.valid = msg.k[0] > 0 && msg.width > 0;
+        c.pinhole = msg.distortion_model != "equidistant";
+        c.frame = msg.header.frame_id;
+        c.width = static_cast<int>(msg.width);
+        c.height = static_cast<int>(msg.height);
+        c.fx = msg.k[0];
+        c.fy = msg.k[4];
+        c.cx = msg.k[2];
+        c.cy = msg.k[5];
+        for (size_t n = 0; n < 4 && n < msg.d.size(); ++n) {
+          c.d[n] = msg.d[n];
+        }
+        std::lock_guard<std::mutex> lock(state_.mutex);
+        state_.camera_models[i] = c;
+      });
+  }
   // the pick node's state, if it publishes one (latched): idle/busy and the held cube
   pick_state_sub_ = create_subscription<std_msgs::msg::String>(
     "/cube_pick_place/state", rclcpp::QoS(1).transient_local().reliable(),
@@ -227,7 +211,55 @@ RosLink::RosLink(State & state)
   topics_timer_ = create_wall_timer(std::chrono::milliseconds(500), [this] {refresh_image_topics();});
 }
 
-void RosLink::on_tracked(const vision_msgs::msg::Detection3DArray & msg)
+bool RosLink::use_cubes(bool top)
+{
+  constexpr double WRIST_SILENT_S = 2.0;
+  const double now = now_s();
+  if (!top) {
+    state_.wrist_cubes_at = now;
+  } else if (state_.wrist_cubes_at >= 0 && now - state_.wrist_cubes_at < WRIST_SILENT_S) {
+    return false;
+  }
+  if (state_.cubes_from_top != top) {
+    state_.cubes_from_top = top;
+    state_.cubes.clear();   // the other detector's cubes: nobody would delete them
+    state_.tracked.clear();
+  }
+  return true;
+}
+
+void RosLink::on_markers(const visualization_msgs::msg::MarkerArray & msg, bool top)
+{
+  std::lock_guard<std::mutex> lock(state_.mutex);
+  if (!use_cubes(top)) {
+    return;
+  }
+  for (const auto & m : msg.markers) {
+    if (m.action == visualization_msgs::msg::Marker::DELETE) {
+      if (m.ns == "cubes") {
+        state_.cubes.erase(m.id);
+      }
+      continue;
+    }
+    if (m.ns == "cube_labels") {
+      state_.cubes[m.id].label = m.text;
+      continue;
+    }
+    if (m.ns != "cubes") {
+      continue;
+    }
+    auto & cube = state_.cubes[m.id];
+    cube.frame = m.header.frame_id;
+    cube.position = {static_cast<float>(m.pose.position.x), static_cast<float>(m.pose.position.y),
+      static_cast<float>(m.pose.position.z)};
+    const auto & q = m.pose.orientation;
+    cube.yaw = static_cast<float>(std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)));
+    cube.edge = static_cast<float>(m.scale.x);
+    cube.rgba = {m.color.r, m.color.g, m.color.b, m.color.a};
+  }
+}
+
+void RosLink::on_tracked(const vision_msgs::msg::Detection3DArray & msg, bool top)
 {
   // merged per cube (several publishers, e.g. two FAKE cubes, each send their own), dropped when
   // no message mentioned it for TRACKED_TIMEOUT_S; the detector sends all of them in every message
@@ -235,6 +267,9 @@ void RosLink::on_tracked(const vision_msgs::msg::Detection3DArray & msg)
   const double now = now_s();
   const rclcpp::Time ros_now = this->now();
   std::lock_guard<std::mutex> lock(state_.mutex);
+  if (!use_cubes(top)) {
+    return;
+  }
   auto & cubes = state_.tracked;
   for (auto it = cubes.begin(); it != cubes.end(); ) {
     it = now - it->second.received > TRACKED_TIMEOUT_S ? cubes.erase(it) : std::next(it);
@@ -261,6 +296,21 @@ void RosLink::on_tracked(const vision_msgs::msg::Detection3DArray & msg)
     }
     c.seen = now - std::max(0.0, age);
     cubes[k] = c;
+    // the top camera's own check: where it reads a cube the arm has just put down
+    constexpr double CHECK_AFTER_S = 2.0;   // the hand is out of the way and the filter has caught up
+    constexpr float CHECK_WITHIN_M = 0.06f;  // farther: moved by hand
+    CameraCheck & check = state_.camera_check;
+    const PlacedResult & placed = state_.placed;
+    if (top && placed.cube == k && placed.seq != check.placed_seq && c.seen > placed.at + CHECK_AFTER_S) {
+      check.placed_seq = placed.seq;
+      const float dx = c.position[0] - placed.position[0], dy = c.position[1] - placed.position[1];
+      if (std::hypot(dx, dy) < CHECK_WITHIN_M) {
+        check.offsets.push_back({dx, dy});
+        if (check.offsets.size() > 3) {
+          check.offsets.pop_front();
+        }
+      }
+    }
   }
 }
 
@@ -280,6 +330,11 @@ void RosLink::on_pick_state(const std_msgs::msg::String & msg)
     s.last_action = json_value(last, "action");
     s.last_cube = json_value(last, "cube");
     s.last_success = json_value(last, "success") == "true";
+  }
+  const std::string dropped = json_value(text, "dropped");
+  if (!dropped.empty() && dropped.front() == '{') {
+    s.dropped_cube = json_value(dropped, "cube");
+    s.dropped_phase = json_value(dropped, "phase");
   }
   for (const char * key : {"held", "holding", "held_cube"}) {
     bool is_string = false;
@@ -325,6 +380,18 @@ void RosLink::refresh_image_topics()
       auto & f = state_.feeds[i];
       if (f.topic.empty() && std::find(topics.begin(), topics.end(), FEED_PREFERRED[i]) != topics.end()) {
         f.topic = FEED_PREFERRED[i];
+      }
+      if (i == FEED_WRIST) {
+        // no wrist camera: its (large) panel shows the top camera, until the wrist camera appears
+        const auto on = [&topics](const char * t) {return std::find(topics.begin(), topics.end(), t) != topics.end();};
+        if (f.topic.empty() && on(FEED_PREFERRED[FEED_TOP])) {
+          f.topic = FEED_PREFERRED[FEED_TOP];
+          f.stand_in = true;
+        } else if (f.stand_in && f.topic == FEED_PREFERRED[FEED_TOP] && on(FEED_PREFERRED[FEED_WRIST])) {
+          f.topic = FEED_PREFERRED[FEED_WRIST];
+          f.frame = CameraFrame{};
+          f.stand_in = false;
+        }
       }
       wanted[i] = f.shown ? f.topic : "";
     }
