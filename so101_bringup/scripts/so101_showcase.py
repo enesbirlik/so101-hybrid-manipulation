@@ -172,7 +172,7 @@ def run(model, Q, G, stops, a):
     ex = MultiThreadedExecutor(3)
     ex.add_node(n)
     threading.Thread(target=ex.spin, daemon=True).start()
-    out = os.path.expanduser(f"~/so101_data/showcase/{time.strftime('%Y%m%d_%H%M%S')}.npz")
+    out = os.path.expanduser(f"~/so101_data/{getattr(a, "kind", "showcase")}/{time.strftime('%Y%m%d_%H%M%S')}.npz")
     os.makedirs(os.path.dirname(out), exist_ok=True)
 
     def goal(names, P, dt):

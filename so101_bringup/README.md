@@ -107,3 +107,5 @@ python3 -m pytest so101_bringup/test -v                                       # 
 ## Show routine
 
 `scripts/so101_showcase.py` checks a 32 s choreography (limits, speed, clearance); `--go` **moves the arm, fast**, and it does not see people: keep hands off the table. Repeatability over 3 loops x 6 stops, 2026-12-22: 0.26 mm mean, 0.59 mm max by the encoders; 0.24 / 0.72 mm seen by the external camera (5 stops).
+
+`scripts/so101_teach.py` teaches a motion by hand. `record NAME` **lets the servos go** after a countdown (support the arm), records from the first movement until the arm is held still for 2 s and then takes over again, so both hands stay on the arm. `play NAME` filters the jitter, slows the motion down where a joint would be too fast and checks limits and table clearance; `--go [--loops N] [--slow S]` **moves the arm**. The gripper repeats its angles and does not squeeze. Replay checked on the real arm (2026-12-22, a recording made on mock); a recording by hand is still to be done.
