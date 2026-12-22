@@ -88,6 +88,25 @@ const ImVec4 & temperature_colour(double c)
   return c > TEMP_HOT_C ? theme::ALERT : c > TEMP_WARN_C ? theme::AMBER : theme::TEXT;
 }
 
+bool stop_button(ImVec2 size)
+{
+  const ImVec4 & c = theme::ALERT;
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(c.x, c.y, c.z, 0.3f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(c.x, c.y, c.z, 0.55f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, c);
+  ImGui::PushStyleColor(ImGuiCol_Border, c);
+  const bool pressed = ImGui::Button("STOP", size);
+  ImGui::PopStyleColor(4);
+  ImGui::SetItemTooltip("the arm holds where it is; the running task and the queue end (Esc while a task runs)");
+  return pressed;
+}
+
+void push_amber()
+{
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme::AMBER.x, theme::AMBER.y, theme::AMBER.z, 0.35f));
+  ImGui::PushStyleColor(ImGuiCol_Border, theme::AMBER);
+}
+
 }  // namespace
 
 void draw_joints(State & state, bool * open)
@@ -244,13 +263,11 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   const double now = now_s();
   const bool limp = torque == 0.0;   // NAN (no torque switch) counts as on
 
-  // status line + STOP
+  // status line + STOP (also in the status bar)
+  const float right = ImGui::GetContentRegionMax().x;   // without the scroll bar
   ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(theme::DIM, "STATUS");
-  ImGui::SameLine();
   if (task.running) {
-    const bool blink = static_cast<int>(now * 2) % 2 == 0;
-    ImGui::TextColored(blink ? theme::AMBER : theme::DIM, "*");
+    ImGui::TextColored(static_cast<int>(now * 2) % 2 == 0 ? theme::AMBER : theme::DIM, "*");
     ImGui::SameLine();
     ImGui::TextColored(theme::AMBER, "%s", task.label.c_str());
     ImGui::SameLine();
@@ -258,16 +275,10 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   } else {
     ImGui::TextColored(theme::OK, "IDLE");
   }
-  const float stop_w = 110;
-  ImGui::SameLine(ImGui::GetWindowWidth() - stop_w - 12);
-  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme::ALERT.x, theme::ALERT.y, theme::ALERT.z, 0.25f));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(theme::ALERT.x, theme::ALERT.y, theme::ALERT.z, 0.5f));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::ALERT);
-  ImGui::PushStyleColor(ImGuiCol_Border, theme::ALERT);
-  if (ImGui::Button("STOP", ImVec2(stop_w, 0))) {
+  ImGui::SameLine(right - 150);
+  if (stop_button(ImVec2(150, 0))) {
     tasks.stop();
   }
-  ImGui::PopStyleColor(4);
   if (task.running && !task.detail.empty()) {   // pick/place feedback
     ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
     ImGui::TextWrapped("%s", task.detail.c_str());
@@ -277,125 +288,118 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   // torque: switching it off takes a second click within CONFIRM_S, because the arm drops
   static double confirm_until = 0.0;
   constexpr double CONFIRM_S = 3.0;
+  const bool armed = !limp && now < confirm_until;
   ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(theme::DIM, "TORQUE");
-  ImGui::SameLine();
   if (std::isnan(torque)) {
-    ImGui::TextColored(theme::DIM, "?");
+    ImGui::TextColored(theme::DIM, "torque ?");
+  } else if (armed) {
+    ImGui::TextColored(theme::AMBER, "support the arm: it will drop");
   } else {
-    ImGui::TextColored(limp ? theme::AMBER : theme::OK, limp ? "OFF  (the arm moves freely)" : "ON");
+    ImGui::TextColored(limp ? theme::AMBER : theme::DIM, limp ? "torque off: the arm moves freely" : "torque on");
   }
-  ImGui::SameLine(ImGui::GetWindowWidth() - 260 - 12);
+  ImGui::SameLine(right - 150);
   ImGui::BeginDisabled(std::isnan(torque));
-  if (limp) {
-    if (ImGui::Button("TORQUE ON", ImVec2(260, 0))) {
-      tasks.set_torque(true);
-    }
-    ImGui::SetItemTooltip("holds the present pose; the controllers restart");
-  } else {
-    const bool armed = now < confirm_until;
-    if (armed) {
-      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme::AMBER.x, theme::AMBER.y, theme::AMBER.z, 0.35f));
-      ImGui::PushStyleColor(ImGuiCol_Border, theme::AMBER);
-    }
-    if (ImGui::Button(armed ? "HOLD THE ARM - CLICK AGAIN" : "TORQUE OFF", ImVec2(260, 0))) {
-      if (armed) {
-        tasks.set_torque(false);
-        confirm_until = 0.0;
-      } else {
-        confirm_until = now + CONFIRM_S;
-      }
-    }
-    if (armed) {
-      ImGui::PopStyleColor(2);
-    }
-    ImGui::SetItemTooltip("all servos go limp: support the arm first");
+  if (armed || limp) {
+    push_amber();
   }
+  if (ImGui::Button(limp ? "TORQUE ON" : armed ? "CLICK AGAIN" : "TORQUE OFF", ImVec2(150, 0))) {
+    if (limp) {
+      tasks.set_torque(true);
+    } else if (armed) {
+      tasks.set_torque(false);
+      confirm_until = 0.0;
+    } else {
+      confirm_until = now + CONFIRM_S;
+    }
+  }
+  if (armed || limp) {
+    ImGui::PopStyleColor(2);
+  }
+  ImGui::SetItemTooltip(limp ? "holds the present pose; the controllers restart" : "all servos go limp: support the arm first");
   ImGui::EndDisabled();
 
-  // task buttons
-  struct TaskButton {const char * label, * group, * state, * tip;};
-  static const TaskButton buttons[] = {
-    {"ZERO", "arm", "zero", "all joints to 0"},
-    {"REST", "arm", "rest", "fold into the rest pose"},
-    {"READY", "arm", "ready", "over the table, jaws straight down"},
-    {"OPEN", "gripper", "open", "open the gripper"},
-    {"CLOSE", "gripper", "closed", "close the gripper"}};
+  // the arm: two rows of equal buttons over the whole width
+  ImGui::SeparatorText("ARM");
   const bool online = tasks.move_group_online();
-  const ImVec2 size(118, 40);
-  ImGui::BeginDisabled(task.running || limp);
-  if (ImGui::Button("UNFOLD", size)) {
-    static const std::string script =
-      ament_index_cpp::get_package_prefix("so101_bringup") + "/lib/so101_bringup/so101_ready.py";
-    tasks.start_process("UNFOLD", {script});
-  }
-  ImGui::SetItemTooltip("out of the folded rest, elbow first (so101_ready.py)");
-  ImGui::SameLine();
-  if (ImGui::Button("LIFT", size)) {
-    static const std::string script =
-      ament_index_cpp::get_package_prefix("so101_bringup") + "/lib/so101_bringup/so101_lift.py";
-    tasks.start_process("LIFT", {script});
-  }
-  ImGui::SetItemTooltip("hand straight up 4 cm, without MoveIt: when it rests on the table\n"
-    "(MoveIt then sees it inside the table and will not plan) (so101_lift.py)");
-  for (const auto & b : buttons) {
-    // wrap onto the next line when the panel is narrow
-    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + size.x <
-      ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x)
-    {
-      ImGui::SameLine();
-    }
-    ImGui::BeginDisabled(!online);
-    if (ImGui::Button(b.label, size)) {
-      tasks.start_named(b.label, b.group, b.state, options);
-    }
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip("%s (%s/%s)", b.tip, b.group, b.state);
-  }
-  // SHOW: fast moves, so a second click within CONFIRM_S, like the torque
-  {
-    static double show_until = 0.0;
-    bool held;
-    {
-      std::lock_guard<std::mutex> lock(state.mutex);
-      held = !state.holding.cube.empty();
-    }
-    const bool armed = now < show_until;
-    const ImVec2 show_size(armed ? 250.0f : size.x, size.y);
-    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + show_size.x <
-      ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x)
-    {
-      ImGui::SameLine();
-    }
-    ImGui::BeginDisabled(held);
-    if (armed) {
-      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(theme::AMBER.x, theme::AMBER.y, theme::AMBER.z, 0.35f));
-      ImGui::PushStyleColor(ImGuiCol_Border, theme::AMBER);
-    }
-    const bool pressed = ImGui::Button(armed ? "HANDS OFF - CLICK AGAIN" : "SHOW", show_size);
-    if (armed) {
-      ImGui::PopStyleColor(2);
-    }
-    if (pressed) {
-      if (armed) {
-        start_show(tasks);
-        show_until = 0.0;
-      } else {
-        show_until = now + CONFIRM_S;
+  const CubeUi cubes = cube_ui(state, tasks);
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const auto cell = [&](int columns) {return ImVec2((avail - gap * (columns - 1)) / columns, 32);};
+  const auto named = [&](const char * label, const char * group, const char * name, const char * tip, ImVec2 size) {
+      ImGui::BeginDisabled(task.running || limp || !online);
+      if (ImGui::Button(label, size)) {
+        tasks.start_named(label, group, name, options);
       }
-    }
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip("the choreography, two loops: FAST, and it does not see people (so101_showcase.py)");
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", !online ? "move_group is offline" : task.running ? "a task is running" :
+          limp ? "the torque is off" : tip);
+      }
+    };
+  const auto script = [&](const char * label, const char * file, const char * tip, ImVec2 size) {
+      ImGui::BeginDisabled(task.running || limp);
+      if (ImGui::Button(label, size)) {
+        tasks.start_process(label, {ament_index_cpp::get_package_prefix("so101_bringup") + "/lib/so101_bringup/" + file});
+      }
+      ImGui::EndDisabled();
+      ImGui::SetItemTooltip("%s", tip);
+    };
+  const char * no_look = look_blocked(cubes);
+  ImGui::BeginDisabled(no_look != nullptr);
+  if (ImGui::Button("LOOK", cell(4))) {
+    tasks.start_look();
   }
   ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+    ImGui::SetTooltip("%s", no_look ? no_look : "the hand up, the table free to see (/cube_pick_place/overview)");
+  }
+  ImGui::SameLine();
+  named("READY", "arm", "ready", "over the table, jaws straight down", cell(4));
+  ImGui::SameLine();
+  named("ZERO", "arm", "zero", "all joints to 0", cell(4));
+  ImGui::SameLine();
+  named("REST", "arm", "rest", "fold into the rest pose", cell(4));
+  named("OPEN", "gripper", "open", "open the gripper", cell(5));
+  ImGui::SameLine();
+  named("CLOSE", "gripper", "closed", "close the gripper", cell(5));
+  ImGui::SameLine();
+  script("UNFOLD", "so101_ready.py", "out of the folded rest, elbow first (so101_ready.py)", cell(5));
+  ImGui::SameLine();
+  script("LIFT", "so101_lift.py", "hand straight up 4 cm, without MoveIt: when it rests on the table\n"
+    "(MoveIt then sees it inside the table and will not plan) (so101_lift.py)", cell(5));
+  ImGui::SameLine();
+  // SHOW: fast moves, so a second click within CONFIRM_S, like the torque
+  static double show_until = 0.0;
+  const bool show_armed = now < show_until;
+  ImGui::BeginDisabled(task.running || limp || holding(cubes));
+  if (show_armed) {
+    push_amber();
+  }
+  if (ImGui::Button(show_armed ? "GO?" : "SHOW", cell(5))) {
+    if (show_armed) {
+      start_show(tasks);
+      show_until = 0.0;
+    } else {
+      show_until = now + CONFIRM_S;
+    }
+  }
+  if (show_armed) {
+    ImGui::PopStyleColor(2);
+  }
+  ImGui::EndDisabled();
+  ImGui::SetItemTooltip("the choreography, two loops: FAST, and it does not see people (so101_showcase.py)");
+  if (show_armed) {
+    ImGui::TextColored(theme::AMBER, "SHOW is fast and does not see people: hands off, then GO?");
+  }
 
   // cube pick and place (so101_manipulation)
   ImGui::Spacing();
   draw_cube_section(state, tasks);
 
-  // motion settings, folded away by default
+  // settings, folded away by default
   ImGui::Spacing();
-  if (ImGui::CollapsingHeader("motion settings")) {
+  if (ImGui::CollapsingHeader("settings")) {
+    draw_fast_calibration(state, tasks);
     ImGui::SetNextItemWidth(170);
     if (ImGui::Combo("planner", &planner, [](void *, int i) {return planners[i].label;}, nullptr,
       IM_ARRAYSIZE(planners)))
@@ -413,7 +417,9 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
       options.acceleration = acc;
     }
   }
-  ImGui::TextColored(online ? theme::OK : theme::DIM, online ? "move_group online" : "move_group offline");
+  if (!online) {
+    ImGui::TextColored(theme::AMBER, "move_group offline: no READY, ZERO, REST, OPEN, CLOSE");
+  }
   ImGui::End();
 }
 
@@ -511,24 +517,33 @@ void draw_task_log(State & state, bool * open)
   ImGui::End();
 }
 
-void draw_status_bar(State & state, float height)
+void draw_status_bar(State & state, TaskRunner & tasks, float height)
 {
   const ImGuiViewport * vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, vp->WorkPos.y + vp->WorkSize.y - height));
   ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, height));
   ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 4));
   ImGui::Begin("##status", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
   const double now = now_s();
   double hz, last, camera_hz, torque;
   std::string alert;   // shown here because this bar is always there, whatever panels are open
+  TaskStatus task;
+  TaskLogEntry done;
+  bool have_done = false;
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     torque = state.torque;
     hz = state.joint_states_rate.hz(now);
     last = state.joint_states_rate.last();
     camera_hz = std::max(state.feeds[FEED_WRIST].rate.hz(now), state.feeds[FEED_TOP].rate.hz(now));
+    task = state.task;
+    if (!state.task_log.empty()) {
+      done = state.task_log.front();
+      have_done = true;
+    }
     if (!state.pick_node.dropped_cube.empty()) {
       const int k = cube_index(state.pick_node.dropped_cube);
       alert = "DROPPED " + (k >= 0 ? "K" + std::to_string(k) : state.pick_node.dropped_cube) +
@@ -539,33 +554,61 @@ void draw_status_bar(State & state, float height)
   }
   const bool link = last >= 0 && now - last < STALE_S;
   const bool blink = static_cast<int>(now * 2) % 2 == 0;
+  constexpr float GAP = 24.0f, STOP_W = 120.0f;
 
-  ImGui::TextColored(link ? theme::OK : (blink ? theme::ALERT : theme::DIM), link ? "* LINK" : "* NO LINK");
-  ImGui::SameLine(0, 30);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(link ? theme::OK : (blink ? theme::ALERT : theme::DIM), link ? "LINK" : "NO LINK");
+  ImGui::SameLine(0, GAP);
   char buf[64];
-  snprintf(buf, sizeof(buf), "%5.1f Hz", hz);
-  label_value("JOINT_STATES", buf, hz >= 90 ? theme::OK : hz > 0 ? theme::AMBER : theme::DIM);
-  ImGui::SameLine(0, 30);
-  snprintf(buf, sizeof(buf), "%4.1f fps", camera_hz);
+  snprintf(buf, sizeof(buf), "%.0f Hz", hz);
+  label_value("JOINTS", buf, hz >= 90 ? theme::OK : hz > 0 ? theme::AMBER : theme::DIM);
+  ImGui::SameLine(0, GAP);
+  snprintf(buf, sizeof(buf), "%.0f fps", camera_hz);
   label_value("CAMERA", buf, camera_hz > 10 ? theme::OK : camera_hz > 0 ? theme::AMBER : theme::DIM);
-  ImGui::SameLine(0, 30);
   if (!std::isnan(torque)) {
+    ImGui::SameLine(0, GAP);
     label_value("TORQUE", torque == 0.0 ? "OFF" : "ON", torque == 0.0 ? theme::AMBER : theme::OK);
-    ImGui::SameLine(0, 30);
   }
   const char * domain = std::getenv("ROS_DOMAIN_ID");
-  label_value("DOMAIN", domain ? domain : "0", theme::TEXT);
+  if (domain && std::string(domain) != "0" && *domain) {   // not the real arm's domain
+    ImGui::SameLine(0, GAP);
+    label_value("DOMAIN", domain, theme::AMBER);
+  }
   if (!alert.empty()) {
-    ImGui::SameLine(0, 30);
+    ImGui::SameLine(0, GAP);
     ImGui::TextColored(blink ? theme::ALERT : theme::AMBER, "! %s", alert.c_str());
   }
 
+  // the running task, or how the last one ended; cut where the clock begins
   const std::time_t wall = std::time(nullptr);
   std::strftime(buf, sizeof(buf), "%H:%M:%S", std::localtime(&wall));
-  ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(buf).x - 14);
-  ImGui::TextColored(theme::AMBER, "%s", buf);
+  const float stop_x = ImGui::GetWindowWidth() - STOP_W - 10;
+  const float clock_x = stop_x - ImGui::CalcTextSize(buf).x - GAP;
+  if (task.running || have_done) {
+    ImGui::SameLine(0, GAP);
+    const ImVec2 at = ImGui::GetCursorScreenPos(), win = ImGui::GetWindowPos();
+    ImGui::PushClipRect(at, ImVec2(win.x + clock_x - GAP, win.y + height), true);
+    if (task.running) {
+      ImGui::TextColored(blink ? theme::AMBER : theme::DIM, "*");
+      ImGui::SameLine();
+      ImGui::TextColored(theme::AMBER, "%s  %.0f s", task.label.c_str(), now - task.started);
+      ImGui::SameLine();
+      ImGui::TextColored(theme::DIM, "%s", (task.detail.empty() ? task.phase : task.detail).c_str());
+    } else {
+      ImGui::TextColored(done.ok ? theme::OK : theme::ALERT, "%s", done.label.c_str());
+      ImGui::SameLine();
+      ImGui::TextColored(theme::DIM, "%s", done.result.c_str());
+    }
+    ImGui::PopClipRect();
+  }
+  ImGui::SameLine(clock_x);
+  ImGui::TextColored(theme::DIM, "%s", buf);
+  ImGui::SameLine(stop_x);
+  if (stop_button(ImVec2(STOP_W, 0))) {
+    tasks.stop();
+  }
   ImGui::End();
-  ImGui::PopStyleVar();
+  ImGui::PopStyleVar(2);
   ImGui::PopStyleColor();
 }
 

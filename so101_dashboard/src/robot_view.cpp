@@ -1304,12 +1304,12 @@ void RobotView::draw_pick_place_3d() const
   }
   rlDrawRenderBatchActive();
   rlEnableDepthMask();
-  // the fast-move target: a rose ghost cube and a line from the selected cube
-  if (!holding_ && selection_.fast && selection_.fast_target && selection_.cube >= 0) {
+  // the target of PUSH / FAST: a rose ghost cube and a line from the selected cube
+  if (!holding_ && selection_.has_goal && selection_.cube >= 0) {
     constexpr float EDGE = 0.03f;
     const Color fill = theme::to_raylib(ImVec4(theme::ROSE.x, theme::ROSE.y, theme::ROSE.z, 0.22f));
     const Color edge = theme::to_raylib(theme::ROSE);
-    const Vector3 c{selection_.fx, selection_.fy, table_top_ + EDGE / 2};
+    const Vector3 c{selection_.goal_x, selection_.goal_y, table_top_ + EDGE / 2};
     rlDrawRenderBatchActive();
     rlDisableDepthMask();
     DrawCube(c, EDGE, EDGE, EDGE, fill);
@@ -1442,13 +1442,17 @@ void RobotView::draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 
   }
   ImVec2 at;
   if (show && screen_of(anchor, origin, at)) {
-    const ImVec2 popup(380, holding(ui) && cube < 0 ? 104 : 120);   // for the clamping; the height fits itself
-    at = ImVec2(std::clamp(at.x + 24, origin.x + 4, origin.x + size.x - popup.x - 4),
-      std::clamp(at.y + 12, origin.y + 36, origin.y + size.y - popup.y - 30));
+    // in a bottom corner, away from the cube: it covers neither the cube nor the table around it, and the
+    // buttons stay where they are. It changes sides only when the cube is well inside its half.
+    const float width = std::min(300.0f, size.x - 16);
+    const float side = (at.x - origin.x) / std::max(1.0f, size.x);
+    popup_left_ = side > 0.55f || (popup_left_ && side > 0.45f);
+    at = ImVec2(popup_left_ ? origin.x + 8 : origin.x + size.x - width - 8,
+      std::max(origin.y + 36, origin.y + size.y - popup_height_ - 32));
     ImGui::SetCursorScreenPos(at);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(theme::PANEL.x, theme::PANEL.y, theme::PANEL.z, 0.9f));
     ImGui::PushStyleColor(ImGuiCol_Border, holding(ui) ? (cube >= 0 ? theme::AMBER : theme::OK) : theme::CYAN);
-    if (ImGui::BeginChild("##pick_place_popup", ImVec2(popup.x, 0), ImGuiChildFlags_Borders |
+    if (ImGui::BeginChild("##pick_place_popup", ImVec2(width, 0), ImGuiChildFlags_Borders |
       ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
       ImGuiWindowFlags_NoScrollbar))
     {
@@ -1467,7 +1471,8 @@ void RobotView::draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 
             std::hypot(ui.selected_x, ui.selected_y) * 100.0f);
         }
       }
-      draw_cube_actions(state, tasks, ui, "popup");
+      draw_cube_actions(state, tasks, ui, true);
+      popup_height_ = ImGui::GetCursorPosY() + ImGui::GetStyle().WindowPadding.y;
     }
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
@@ -1517,10 +1522,6 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       std::lock_guard<std::mutex> lock(state.mutex);
       state.selection.yaw_deg = yaw;
       state.selection.any_yaw = false;
-    } else if (cmd == "fast_on" || cmd == "fast_off") {   // the "fast move" checkbox
-      std::lock_guard<std::mutex> lock(state.mutex);
-      state.selection.fast = cmd == "fast_on";
-      state.selection.fast_target = false;
     } else if (cmd == "fast") {
       result = fast_move_selected(state, tasks) ? "fast move started" : "fast move not started";
     } else if (cmd == "push") {
@@ -1643,6 +1644,16 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
       state.selection.cube = -1;
       state.selection.stack_on = -1;
       state.selection.has_target = false;
+      state.selection.has_goal = false;
+    }
+    // the cube has arrived: its target is done
+    if (state.selection.has_goal && !state.task.running) {
+      const auto t = state.tracked.find(state.selection.cube);
+      if (t != state.tracked.end() && std::hypot(t->second.position[0] - state.selection.goal_x,
+        t->second.position[1] - state.selection.goal_y) < 0.008)
+      {
+        state.selection.has_goal = false;
+      }
     }
     holding_ = !state.holding.cube.empty();
     held_ = cube_index(state.holding.cube);
@@ -1725,9 +1736,14 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
   }
   draw_pick_place_popup(state, tasks, pos, avail);
   ImGui::SetCursorScreenPos(ImVec2(pos.x + 12, pos.y + avail.y - 24));
-  ImGui::TextColored(theme::DIM, holding_ ?
-    "click: table = place target, cube = stack   drag: orbit   right drag: pan   wheel: zoom" :
-    "click: select a cube   drag: orbit   right drag: pan   wheel: zoom   double-click: reset");
+  ImGui::TextColored(theme::DIM, "%s", holding_ ? "click the table: place there   a cube: stack on it" :
+    selection_.cube >= 0 ? "click the table: move it there   Esc: deselect" : "click a cube");
+  const char * mouse = "drag orbit   right drag pan   wheel zoom";
+  const float mouse_x = pos.x + avail.x - ImGui::CalcTextSize(mouse).x - 12;
+  if (mouse_x > ImGui::GetItemRectMax().x + 24) {   // when there is room
+    ImGui::SetCursorScreenPos(ImVec2(mouse_x, pos.y + avail.y - 24));
+    ImGui::TextColored(theme::DIM, "%s", mouse);
+  }
   ImGui::End();
 }
 

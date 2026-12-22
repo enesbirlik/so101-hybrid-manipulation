@@ -154,7 +154,7 @@ void CameraView::wrist_overlay(State & state, ImVec2 a, float scale, bool clicke
         state.selection.message_at = now;
       } else if (best >= 0) {
         if (best != state.selection.cube) {
-          state.selection.fast_target = false;
+          state.selection.has_goal = false;
         }
         state.selection.cube = best;
       }
@@ -242,7 +242,7 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
   const float top = state.table_top;
 
   // where a cube can be put down, while a table click means that
-  if (holding || (sel.fast && sel.cube >= 0)) {
+  if (holding || sel.cube >= 0) {
     for (const bool outer : {false, true}) {
       bool have = false;
       Vector3 prev{};
@@ -285,8 +285,8 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
   if (holding && sel.has_target) {
     box(Vector3{sel.x, sel.y, top + edge / 2}, sel.any_yaw ? std::atan2(sel.y, sel.x) : sel.yaw_deg * DEG2RAD, edge,
       with_alpha(theme::AMBER, 0.9f), 2.0f);
-  } else if (!holding && sel.fast && sel.fast_target) {
-    box(Vector3{sel.fx, sel.fy, top + edge / 2}, std::atan2(sel.fy, sel.fx), edge, with_alpha(theme::ROSE, 0.9f), 2.0f);
+  } else if (!holding && sel.has_goal) {
+    box(Vector3{sel.goal_x, sel.goal_y, top + edge / 2}, std::atan2(sel.goal_y, sel.goal_x), edge, with_alpha(theme::ROSE, 0.9f), 2.0f);
   }
 
   // the table point under the mouse, and the clicks: the same as in the 3D view

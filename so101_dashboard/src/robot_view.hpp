@@ -152,6 +152,8 @@ private:
   std::vector<Vector3> path_;        // tool (gripper_frame_link) positions along the last plan
   float table_top_ = 0.0f;           // z of the table surface (the grid), base_link
   Vector2 table_centre_{0.2f, 0.0f};  // xy of the table top centre
+  float popup_height_ = 120.0f;   // of the last frame
+  bool popup_left_ = false;
   CubeSelection selection_;          // copied from the state each frame, for drawing
   int held_ = -1;                    // held cube index, -1: none
   bool holding_ = false;

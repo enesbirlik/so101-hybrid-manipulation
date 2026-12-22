@@ -104,9 +104,12 @@ int pick_clearance(float nearest_cm);
 bool knock_over_selected(State & state, TaskRunner & tasks);
 
 // The controls for the present selection: PICK K<n>, or PLACE HERE / STACK ON with the yaw.
-// `id` keeps the widgets of the popup and of the TASKS panel apart.
-void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, const char * id);
-// The CUBES section of the TASKS panel: pick node, holding, selection, actions, LOOK.
+// Fills the width it is given. `compact`: the 3D view's popup, without KNOCK OVER.
+void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, bool compact);
+// The CUBES section of the TASKS panel: pick node, camera, holding, warnings, the actions.
 void draw_cube_section(State & state, TaskRunner & tasks);
+// Why LOOK cannot run now, or nullptr.
+const char * look_blocked(const CubeUi & ui);
+void draw_fast_calibration(State & state, TaskRunner & tasks);
 
 }  // namespace so101_dashboard

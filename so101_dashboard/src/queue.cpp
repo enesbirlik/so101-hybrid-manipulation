@@ -354,14 +354,14 @@ void draw_queue(State & state, TaskRunner & tasks, bool * open)
   if (!parse_error.empty()) {
     ImGui::TextColored(theme::AMBER, "%s", parse_error.c_str());
   }
-  // the last table click (nothing selected, or the fast target): one click adds a place there
+  // the last table click (nothing selected, or the target of PUSH / FAST): one click adds a place there
   float cx = 0, cy = 0;
   bool have = false;
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     const CubeSelection & sel = state.selection;
-    if (sel.fast_target) {
-      cx = sel.fx; cy = sel.fy; have = true;
+    if (sel.has_goal) {
+      cx = sel.goal_x; cy = sel.goal_y; have = true;
     } else if (sel.has_target) {
       cx = sel.x; cy = sel.y; have = true;
     } else if (sel.has_click) {

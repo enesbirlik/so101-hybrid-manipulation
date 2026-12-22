@@ -28,7 +28,7 @@ namespace sd = so101_dashboard;
 namespace
 {
 
-constexpr float STATUS_BAR_H = 30.0f;
+constexpr float STATUS_BAR_H = 36.0f;
 
 // F12 or `kill -USR1 <pid>` saves so101_dashboard.png into the working directory.
 std::atomic<bool> screenshot_requested{false};
@@ -89,6 +89,21 @@ int main(int argc, char ** argv)
     ClearBackground(sd::theme::to_raylib(sd::theme::BG));
     rlImGuiBegin();
     layout.begin_frame(STATUS_BAR_H);
+    if (IsKeyPressed(KEY_ESCAPE)) {   // STOP while a task runs, else drop the selection
+      bool running;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        running = state.task.running;
+        if (!running && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+          auto & sel = state.selection;
+          sel.cube = sel.stack_on = -1;
+          sel.has_goal = sel.has_target = false;
+        }
+      }
+      if (running) {
+        tasks.stop();
+      }
+    }
     {
       std::string focus;
       {
@@ -133,7 +148,7 @@ int main(int argc, char ** argv)
     if (bool * open = layout.open(sd::WIN_PLOTS); *open) {
       sd::draw_plots(state, open);
     }
-    sd::draw_status_bar(state, STATUS_BAR_H);
+    sd::draw_status_bar(state, tasks, STATUS_BAR_H);
     rlImGuiEnd();
     EndDrawing();
     state.perf.add_frame(ms_since(frame_start));
