@@ -196,3 +196,11 @@ Known limits:
 
 - **Phase 5:** object detection beyond markers; outputs consumed by the Behavior Tree.
 - Confidence / uncertainty outputs beyond the cubes (which have a confidence and spread, above), needed for the confidence-based handover trigger studied in phase 7.
+
+### Calibrating the top camera without the wrist camera
+
+`scripts/top_camera_held_calib.py`: the arm holds a stickered cube and shows it to the camera in about 30 poses; the camera pose, its focal length and how the cube sits in the jaws are solved together. `collect` **moves the arm**; `solve` prints the residuals and a half-split check (two halves of the poses solved separately). Do not use a result whose halves disagree by more than ~5 mm.
+
+2026-12-22, 29 poses: 0.9 mm median residual, halves 4 mm apart, focal length 1374 px at 1280 (data sheet: ~1411). The first calibration (2026-12-15) had 1820 px, which was wrong.
+
+`scripts/table_tags.py` finds the camera's pose from four tags taped to the table (`tools/make_table_tags.py` prints them), wherever the camera is moved. Tested on rendered images only; not yet used by a launch file.

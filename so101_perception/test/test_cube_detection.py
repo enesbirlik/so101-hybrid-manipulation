@@ -221,7 +221,9 @@ def _top_camera(width):
     return K, R, np.array([t["x"], t["y"], t["z"]])
 
 
-@pytest.mark.parametrize("width,tol_mm", [(1280, 4.0), (640, 8.0)])
+# 1280 px only, what the detector gets (image_full): with the focal length measured on 2026-12-22 (687 px at
+# 640, was 910) the 20 mm markers are too small to be read at 640 px
+@pytest.mark.parametrize("width,tol_mm", [(1280, 4.0)])
 def test_top_camera_pinhole_wood_tags(width, tol_mm):
     """The fixed top camera (pinhole, ~0.9 m from the work area) sees the stickered wooden cubes
     small and oblique: with the table prior the centre must still land within a few mm."""
