@@ -1,5 +1,5 @@
 // The task queue: steps written like the CLI ("pick 52", "place 20 -18", "stack 57", "fast 53 17 6",
-// "knock 51 mid top", "look"), run one after the other through the TaskRunner. A failed step stops it.
+// "push 53 20 5", "knock 51 mid top", "look"), run one after the other through the TaskRunner. A failed step stops it.
 // GUI thread only (no lock); the steps can be saved to and loaded from a text file.
 #pragma once
 
@@ -15,10 +15,10 @@ class TaskRunner;
 
 struct QueueStep
 {
-  enum class Kind {Pick, Place, Stack, Fast, Knock, Look};
+  enum class Kind {Pick, Place, Stack, Fast, Push, Knock, Look};
   Kind kind = Kind::Look;
-  int cube = -1;        // pick / stack (the cube below) / fast / knock
-  float x = 0, y = 0;   // place / fast target [m]
+  int cube = -1;        // pick / stack (the cube below) / fast / push / knock
+  float x = 0, y = 0;   // place / fast / push target [m]
   float yaw = NAN;      // place: cube yaw [deg], NaN = any
   int dir = 0;          // knock: index into TOPPLE_DIRS
   bool top = false;     // knock: top level only

@@ -1523,6 +1523,8 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       state.selection.fast_target = false;
     } else if (cmd == "fast") {
       result = fast_move_selected(state, tasks) ? "fast move started" : "fast move not started";
+    } else if (cmd == "push") {
+      result = push_selected(state, tasks) ? "push started" : "push not started";
     } else if (cmd == "knock") {   // knock [dir] [top]
       std::string dir, top;
       in >> dir >> top;

@@ -89,6 +89,9 @@ constexpr const char * TOPPLE_DIRS[] = {"mid", "out", "in", "left", "right"};
 bool fast_move_selected(State & state, TaskRunner & tasks);
 // the same scripts with explicit arguments (the queue): cube number, target [m], direction index
 bool start_fast(TaskRunner & tasks, int cube, float x, float y);
+// so101_push: slides the cube to the same target over the table, not gripped
+bool push_selected(State & state, TaskRunner & tasks);
+bool start_push(TaskRunner & tasks, int cube, float x, float y);
 // so101_showcase.py --go: a 32 s choreography, FAST moves (two loops)
 bool start_show(TaskRunner & tasks);
 bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only);

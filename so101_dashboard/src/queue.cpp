@@ -63,6 +63,7 @@ bool start_step(const QueueStep & s, TaskRunner & tasks)
     case K::Place: return tasks.start_place(s.x, s.y, s.yaw, -1);
     case K::Stack: return tasks.start_place(0.0, 0.0, NAN, s.cube);
     case K::Fast: return start_fast(tasks, s.cube, s.x, s.y);
+    case K::Push: return start_push(tasks, s.cube, s.x, s.y);
     case K::Knock: return start_knock(tasks, s.cube, s.dir, s.top);
     case K::Look: return tasks.start_look();
   }
@@ -79,6 +80,7 @@ std::string QueueStep::text() const
     case K::Place: return "place " + fmt_cm(x) + " " + fmt_cm(y) + (std::isnan(yaw) ? "" : " " + fmt_cm(yaw / 100.0f));
     case K::Stack: return "stack " + std::to_string(cube);
     case K::Fast: return "fast " + std::to_string(cube) + " " + fmt_cm(x) + " " + fmt_cm(y);
+    case K::Push: return "push " + std::to_string(cube) + " " + fmt_cm(x) + " " + fmt_cm(y);
     case K::Knock: return "knock " + std::to_string(cube) + " " + TOPPLE_DIRS[dir] + (top ? " top" : "");
     case K::Look: return "look";
   }
@@ -108,8 +110,8 @@ bool parse_step(const std::string & line, QueueStep & out, std::string & why)
     } else if ((cmd == "stack" || cmd == "on") && a.size() == 1) {
       s.kind = K::Stack;
       s.cube = cube_number(a[0]);
-    } else if (cmd == "fast" && a.size() == 3) {
-      s.kind = K::Fast;
+    } else if ((cmd == "fast" || cmd == "push") && a.size() == 3) {
+      s.kind = cmd == "fast" ? K::Fast : K::Push;
       s.cube = cube_number(a[0]);
       s.x = std::stof(a[1]) / 100.0f;
       s.y = std::stof(a[2]) / 100.0f;
@@ -136,7 +138,7 @@ bool parse_step(const std::string & line, QueueStep & out, std::string & why)
     } else if (cmd == "look" && a.empty()) {
       s.kind = K::Look;
     } else {
-      why = "pick N | place X Y [YAW] | stack N | fast N X Y | knock N [dir] [top] | look  (cm, deg)";
+      why = "pick N | place X Y [YAW] | stack N | fast N X Y | push N X Y | knock N [dir] [top] | look  (cm, deg)";
       return false;
     }
   } catch (const std::exception &) {
@@ -334,7 +336,7 @@ void draw_queue(State & state, TaskRunner & tasks, bool * open)
   // add a line
   ImGui::Separator();
   ImGui::SetNextItemWidth(-60);
-  const bool enter = ImGui::InputTextWithHint("##add", "pick 52 | place 20 -18 | stack 57 | fast 53 17 6 | knock 51 mid",
+  const bool enter = ImGui::InputTextWithHint("##add", "pick 52 | place 20 -18 | stack 57 | push 53 17 6 | knock 51 mid",
     line, sizeof(line), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
   if ((ImGui::Button("add") || enter) && line[0]) {

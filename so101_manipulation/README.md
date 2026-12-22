@@ -158,6 +158,8 @@ Every pick and place times its phases (`timing.PhaseTimer`; a retried phase adds
 
 **Feeling for a surface** (`so101_touch X Y [X Y ...] [--surface-mm 30] [--repeat N]`, **moves the arm**): the closed jaws go straight down at 20 mm/s until shoulder_lift and elbow_flex fall behind their commands faster than in free air, and the height is read where that rise began. Real arm, 2026-12-22: table at -2.6 .. +2.0 mm at six points (one of the two touches at the farthest one +5.7), the top of a 30 mm cube at 30.1 mm. It stops 3-4 mm further down than it touched, commands at most 12 mm below the expected surface, and travels 7 cm up between points. For finding a surface, not for calibrating `table_z`.
 
+**Pushing instead of gripping** (`so101_push CUBE X Y [X Y ...]`, **moves the arm**): non-prehensile manipulation. The jaws, closed to an 18 mm gap that a 30 mm cube cannot enter, stand upright behind the cube and push it at two points, so it turns flat against them and follows; toward the base it is the same push from the far side. After each push the detector is asked where the cube is and a shorter push takes out the rest. Other cubes are avoided (one detour point), a cube that leaves the push line by 15 mm stops the push, and so does a joint 6° further behind than at the start. Real arm, 2026-12-22 (top camera): eight of nine targets reached within 6 mm (1.8-5.1 mm for the first five) in 1-2 pushes, among them 16 cm sideways in one push; the ninth lay on a paper card, where the cube slid off the jaws. STOP (Ctrl-C) in the middle of a push halts the arm at once; the next run lifts the hand first. Flat things are not seen: keep them off the way. The final yaw follows the last push. `--dry-run` looks and plans only; logs in `~/so101_data/push/`.
+
 **Without a wrist camera** `so101_fast_pick` and `so101_topple` use the top camera's detector (fast pick: no close-up then; 2 of 2 on the real arm, 4-5 mm off the target).
 
 **Reach** (`config/reach.yaml`, 2026-11-22: 30 mm cube, 30° open, max lean 45°, step 5°, closing ≤ 20° off horizontal, |roll| ≤ 90°; cube yaws 0/15/30/45° in base_link; radius from base_link's origin, 1 cm steps). Before the tilt sweep: 14-30 cm at pan 0, 12-30 cm at ±60°.
@@ -231,6 +233,7 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/clutter.py` | other cubes as obstacles: hand footprint from the jaw / camera meshes, clearance, accept check for the planner, smaller openings, refusal message |
 | `so101_manipulation/soft_grasp.py` | floor, contact detector, two-speed close ramp, hold target, held / empty |
 | `so101_manipulation/timing.py` | per-phase timer |
+| `so101_manipulation/push.py` | `so101_push`: slide a cube to a point without gripping it |
 | `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |

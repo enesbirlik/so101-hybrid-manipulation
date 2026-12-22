@@ -351,9 +351,10 @@ void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
   char label[64];
   ImGui::Spacing();
   CubeSelection sel = ui.sel;
-  bool changed = ImGui::Checkbox("fast move", &sel.fast);
+  bool changed = ImGui::Checkbox("fast move / push", &sel.fast);
   tooltip("so101_fast_pick: the cube to a table point in about 3 s, in one motion.\n"
     "No close-up, no hover trim, no contact watch, no clutter check: a clear table only.\n"
+    "PUSH slides it there over the table instead, not gripped, around other cubes (so101_push).\n"
     "Tick, then click the table where the cube should go.");
   if (sel.fast) {
     ImGui::SameLine();
@@ -373,6 +374,25 @@ void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
       if (ImGui::SmallButton("+Q##fast")) {
         QueueStep s;
         s.kind = QueueStep::Kind::Fast;
+        s.cube = sel.cube;
+        s.x = sel.fx;
+        s.y = sel.fy;
+        queue_add(s);
+      }
+      snprintf(label, sizeof(label), "PUSH K%d -> %s, %s", sel.cube, cm(sel.fx).c_str(), cm(sel.fy).c_str());
+      push_button_colour(theme::AMBER);
+      ImGui::BeginDisabled(why != nullptr);
+      if (ImGui::Button(label, ImVec2(0, 0))) {
+        push_selected(state, tasks);
+      }
+      ImGui::EndDisabled();
+      ImGui::PopStyleColor(4);
+      tooltip(why ? why : "so101_push: the nearly closed jaws stand behind the cube and slide it there, then the camera\n"
+        "checks and a short push corrects (~15-30 s). Flat things on the table are not seen: keep them off the way.");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("+Q##push")) {
+        QueueStep s;
+        s.kind = QueueStep::Kind::Push;
         s.cube = sel.cube;
         s.x = sel.fx;
         s.y = sel.fy;
@@ -446,6 +466,12 @@ bool start_fast(TaskRunner & tasks, int cube, float x, float y)
   return !tool.empty() && tasks.start_process("FAST K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
 }
 
+bool start_push(TaskRunner & tasks, int cube, float x, float y)
+{
+  const std::string tool = manipulation_tool("so101_push");
+  return !tool.empty() && tasks.start_process("PUSH K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
+}
+
 bool start_show(TaskRunner & tasks)
 {
   static const std::string script =
@@ -474,6 +500,15 @@ bool fast_move_selected(State & state, TaskRunner & tasks)
     return false;
   }
   return start_fast(tasks, ui.sel.cube, ui.sel.fx, ui.sel.fy);
+}
+
+bool push_selected(State & state, TaskRunner & tasks)
+{
+  const CubeUi ui = cube_ui(state, tasks);
+  if (ui.sel.cube < 0 || !ui.sel.fast || !ui.sel.fast_target || script_blocked(ui)) {
+    return false;
+  }
+  return start_push(tasks, ui.sel.cube, ui.sel.fx, ui.sel.fy);
 }
 
 bool knock_over_selected(State & state, TaskRunner & tasks)

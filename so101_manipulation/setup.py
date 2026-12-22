@@ -31,6 +31,7 @@ setup(
             "so101_fast_pick = so101_manipulation.fast_pick:main",
             "so101_topple = so101_manipulation.topple:main",
             "so101_touch = so101_manipulation.touch:main",
+            "so101_push = so101_manipulation.push:main",
             "so101_bench = so101_manipulation.bench:main",
         ],
     },

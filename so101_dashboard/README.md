@@ -42,7 +42,8 @@ The 3D view also checks its own forward kinematics against TF at the gripper fra
 | PICK K*n* | `so101_manipulation`'s `/pick_cube` (`PickCube`, `cube_id` "*n*"): find the cube with the wrist camera, grasp it, lift it. Feedback phases (search, approach, refine, descend, grasp, verify, lift) show live in the status |
 | PLACE HERE (x, y) | `/place_cube` (`PlaceCube`) at the clicked table point, with the cube's yaw from the slider (or *any yaw*: NaN, the smallest wrist roll change). Phases carry, descend, release, retreat |
 | STACK ON K*m* | `/place_cube` with `on_cube_id` "*m*": on top of that cube, with its yaw. Three-level towers built on the real arm; from the third level the hand leaves with the jaws wide open and a small lean |
-| FAST K*n* → (x, y) | *fast move* ticked, then a table click sets the target (a rose ghost cube and a line from the cube): runs `so101_manipulation`'s `so101_fast_pick` — LOOK, then pick and place in one ~3 s chain. No close-up, hover trim, contact watch or clutter check: a clear table only. A grip caught across an edge is put back and retried once |
+| FAST K*n* → (x, y) | *fast move / push* ticked, then a table click sets the target (a rose ghost cube and a line from the cube): runs `so101_manipulation`'s `so101_fast_pick` — LOOK, then pick and place in one ~3 s chain. No close-up, hover trim, contact watch or clutter check: a clear table only. A grip caught across an edge is put back and retried once |
+| PUSH K*n* → (x, y) | The same target, but the cube is slid there over the table without being gripped (`so101_push`), around other cubes, and corrected with the camera; ~15–30 s. Its yaw ends along the last push |
 | KNOCK OVER | runs `so101_topple` for the stack that holds the selected cube: closed-jaw sweeps through every level from the top down, along the chosen direction (*mid*: sideways toward the middle of the table, so the cubes stay in reach; *out*, *in*, *left*, *right*), then again for what still stands. *top only* sweeps the top level once: on a single cube it nudges it out of a cluster |
 | LOOK | `/cube_pick_place/overview` (`std_srvs/Trigger`): the arm to a pose where the camera sees the table. Greyed out when the pick node does not offer the service |
 
@@ -50,7 +51,7 @@ Scripts (UNFOLD, LIFT, FAST, KNOCK OVER) are read as they run: their last output
 
 ## Queue
 
-Steps typed like the CLI, one per line: `pick 52`, `place 20 -18 [yaw]`, `stack 57`, `fast 53 17 6`, `knock 51 [mid|out|in|left|right] [top]`, `look` (cm, deg). The **+Q** buttons next to PICK, PLACE HERE, STACK ON, FAST and KNOCK OVER add the step for the present selection; *+ place there* adds a place at the last table click. **RUN** starts the first step not done yet, **PAUSE** lets the running step finish and starts nothing new, a failed step stops the queue with its result (fix it, then **RESUME**). Steps can be moved up and deleted; *save* / *load* use `~/.local/state/so101_dashboard/queue.txt` (plain lines, `#` comments). The queue runs with its panel closed.
+Steps typed like the CLI, one per line: `pick 52`, `place 20 -18 [yaw]`, `stack 57`, `fast 53 17 6`, `push 53 17 6`, `knock 51 [mid|out|in|left|right] [top]`, `look` (cm, deg). The **+Q** buttons next to PICK, PLACE HERE, STACK ON, FAST, PUSH and KNOCK OVER add the step for the present selection; *+ place there* adds a place at the last table click. **RUN** starts the first step not done yet, **PAUSE** lets the running step finish and starts nothing new, a failed step stops the queue with its result (fix it, then **RESUME**). Steps can be moved up and deleted; *save* / *load* use `~/.local/state/so101_dashboard/queue.txt` (plain lines, `#` comments). The queue runs with its panel closed.
 
 ## More cube tools
 
@@ -79,7 +80,7 @@ Start the pick node next to the stack (`ros2 launch so101_manipulation pick_plac
 - **F12** or `kill -USR1 <pid>` saves `so101_dashboard.png` into the working directory.
 - Layout, open panels and table columns are saved in `~/.local/state/so101_dashboard/imgui.ini`.
 - `SO101_DASHBOARD_TITLE` sets another window title (a test instance next to the real one).
-- **Test hook** (mock tests only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `click_camera x y z` (the same on the top camera image), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast_on` / `fast_off` (the *fast move* box), `fast`, `knock [dir] [top]`, `stop`, `shot <file.png>`, `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
+- **Test hook** (mock tests only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `click_camera x y z` (the same on the top camera image), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast_on` / `fast_off` (the *fast move* box), `fast`, `push`, `knock [dir] [top]`, `stop`, `shot <file.png>`, `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
 
 ### Cubes in the 3D view
 
