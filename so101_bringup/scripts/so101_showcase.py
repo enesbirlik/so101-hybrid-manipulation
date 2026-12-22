@@ -163,6 +163,15 @@ def main():
     run(model, Q, G, p.stops, a)
 
 
+def path_start(t, ref, sent, dt):
+    """When the controller began `sent`, by the best fit of its reference. (The first change of the
+    reference comes up to 0.3 s late on a path that starts slowly, and read as a tracking error.)"""
+    guess, S = t[np.argmax(np.abs(ref - ref[0]).max(1) > 1e-4)] - dt, np.arange(len(sent)) * dt
+    k = np.arange(0, len(sent), 3)
+    return min((guess + o for o in np.arange(-0.8, 0.1, 0.005)),
+               key=lambda b: np.abs(np.column_stack([np.interp(b + S[k], t, ref[:, j]) for j in range(5)]) - sent[k]).mean())
+
+
 def run(model, Q, G, stops, a):
     import rclpy
     from rclpy.executors import MultiThreadedExecutor
@@ -205,7 +214,7 @@ def run(model, Q, G, stops, a):
         ref = np.array([s[1] for s in rec["state"]])[:, order]
         fb = np.array([s[3] for s in rec["state"]])[:, order]
         np.savez_compressed(out, t=t, ref=ref, fb=fb, code=code, scale=a.scale, loops=a.loops, stops=np.array(stops), loop_points=L)
-        t0 = t[np.argmax(np.abs(ref - ref[0]).max(1) > 1e-4)] - dt        # the first point of the sent path
+        t0 = path_start(t, ref, sent, dt)      # the first point of the sent path
         plan_t = t0 + lead + s                 # when the arm should be at each point of P
         k = np.arange(0, len(P), 3)
         real = np.column_stack([np.interp(plan_t[k], t, fb[:, j]) for j in range(5)])
