@@ -156,6 +156,10 @@ Every pick and place times its phases (`timing.PhaseTimer`; a retried phase adds
 - Contact on the way down: `contact_watch` takes the joint a push against the descent line deflects most (`J_k · line` at the grasp pose; the lag of joint k is proportional to it). That is shoulder_lift with a positive lag for every grasp checked, vertical or leaning to 45°, so the existing threshold applies; `tilt_contact_joint` overrides it for tilted grasps.
 - A **tilted hold is placed with the same lean and wrist_roll** (`plan_place_held`: the only hand orientations that keep the cube flat are the grasp's turned about the vertical), straight down onto the target or, far out, along the jaw axis. The arm reaches that orientation only in a band of radii, so if the cube cannot go down flat the lean moves towards vertical in 5° steps, at most `PLACE_MAX_TILT_DEG` (10°): the cube then lands on one bottom edge (released with that edge `release_gap` above the surface) and settles flat when let go; the plan summary says so. Measured offline: a cube picked at 40 cm (30° lean) can be put down at 18-30 cm (flat at 22 and 30 cm, 5° elsewhere); one picked at 12 cm (10° inward lean) only at ~20-25 cm. Yaw and stacking alignment are not chosen for a tilted hold (they follow from the pan). Outside the band the place fails in `carry` with the reason.
 
+**Feeling for a surface** (`so101_touch X Y [X Y ...] [--surface-mm 30] [--repeat N]`, **moves the arm**): the closed jaws go straight down at 20 mm/s until shoulder_lift and elbow_flex fall behind their commands faster than in free air, and the height is read where that rise began. Real arm, 2026-12-22: table at -2.6 .. +2.0 mm at six points (one of the two touches at the farthest one +5.7), the top of a 30 mm cube at 30.1 mm. It stops 3-4 mm further down than it touched, commands at most 12 mm below the expected surface, and travels 7 cm up between points. For finding a surface, not for calibrating `table_z`.
+
+**Without a wrist camera** `so101_fast_pick` and `so101_topple` use the top camera's detector (fast pick: no close-up then; 2 of 2 on the real arm, 4-5 mm off the target).
+
 **Reach** (`config/reach.yaml`, 2026-11-22: 30 mm cube, 30° open, max lean 45°, step 5°, closing ≤ 20° off horizontal, |roll| ≤ 90°; cube yaws 0/15/30/45° in base_link; radius from base_link's origin, 1 cm steps). Before the tilt sweep: 14-30 cm at pan 0, 12-30 cm at ±60°.
 
 | pan | near (some yaw) | far (some yaw) | near (all yaws) | far (all yaws) |
@@ -227,6 +231,7 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/clutter.py` | other cubes as obstacles: hand footprint from the jaw / camera meshes, clearance, accept check for the planner, smaller openings, refusal message |
 | `so101_manipulation/soft_grasp.py` | floor, contact detector, two-speed close ramp, hold target, held / empty |
 | `so101_manipulation/timing.py` | per-phase timer |
+| `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |
 | `so101_manipulation/kinematics.py` | FK from the URDF + `so101_kinematics.yaml`, mesh hulls, table clearance (no ROS) |
