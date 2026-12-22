@@ -318,6 +318,7 @@ void draw_tasks(State & state, TaskRunner & tasks, bool * open)
   static const TaskButton buttons[] = {
     {"ZERO", "arm", "zero", "all joints to 0"},
     {"REST", "arm", "rest", "fold into the rest pose"},
+    {"READY", "arm", "ready", "over the table, jaws straight down"},
     {"OPEN", "gripper", "open", "open the gripper"},
     {"CLOSE", "gripper", "closed", "close the gripper"}};
   const bool online = tasks.move_group_online();
