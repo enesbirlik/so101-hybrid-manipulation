@@ -67,8 +67,9 @@ class WristCamera(Node):
         self.info, self.fov = None, None
         if calibration:
             K, D, self.info = self.load_calibration(calibration)
-            self.fov = self.fov_marker(K, D)
-            self.create_timer(1.0, self.publish_fov)
+            if D is not None:
+                self.fov = self.fov_marker(K, D)
+                self.create_timer(1.0, self.publish_fov)
         self.period = 1.0 / fps
         threading.Thread(target=self.capture_loop, daemon=True).start()
         self.get_logger().info(f"{device} -> {self.pub_image.topic_name} at {fps:.0f} fps, scale {self.scale}")
@@ -76,6 +77,8 @@ class WristCamera(Node):
     def load_calibration(self, path):
         with open(path) as f:
             c = yaml.safe_load(f)
+        if "distortion_coefficients" not in c:
+            return None, None, self.pinhole_info(c)
         K = np.array(c["camera_matrix"]["data"]).reshape(3, 3)
         D = np.array(c["distortion_coefficients"]["data"]).reshape(4, 1)
         s = self.scale
@@ -91,6 +94,19 @@ class WristCamera(Node):
         p[0], p[2], p[5], p[6] = p[0] * s, p[2] * s, p[5] * s, p[6] * s
         info.p = p
         return K, D, info
+
+    def pinhole_info(self, c):
+        """camera_info of a plain pinhole calibration (top_camera.yaml), at the published size."""
+        s = WIDTH * self.scale / c["image_width"]
+        k = np.array(c["camera_matrix"]["data"], float).reshape(3, 3)
+        k[:2] *= s
+        info = CameraInfo()
+        info.width, info.height = round(c["image_width"] * s), round(c["image_height"] * s)
+        info.distortion_model, info.d = "plumb_bob", [0.0] * 5
+        info.k = k.ravel().tolist()
+        info.r = np.eye(3).ravel().tolist()
+        info.p = np.c_[k, np.zeros(3)].ravel().tolist()
+        return info
 
     def fov_marker(self, K, D):
         """Rays through the image border (fisheye model), FOV_DEPTH long, and the outline they span."""

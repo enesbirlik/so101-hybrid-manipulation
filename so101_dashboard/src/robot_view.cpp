@@ -1412,117 +1412,14 @@ void RobotView::draw_pick_place_3d() const
 std::string RobotView::click(State & state, Vector2 px)
 {
   const Ray ray = GetScreenToWorldRayEx(px, camera_, target_w_, target_h_);
-  // the nearest cube box (enlarged a little: they are small on screen), in the cube's own frame
-  int hit_cube = -1;
-  float hit_distance = 1e9f;
-  float hit_x = 0.0f, hit_y = 0.0f;   // the hit cube's centre (base_link)
+  std::vector<PickBox> boxes;
   for (const auto & vc : cubes_) {
-    if (vc.state == CubeState::Held) {   // in the jaws: not a target, and must not block the table
-      continue;
-    }
-    const CubeMarker & c = vc.marker;
-    const float cs = std::cos(-c.yaw), sn = std::sin(-c.yaw);
-    const auto to_cube = [&](Vector3 v) {return Vector3{cs * v.x - sn * v.y, sn * v.x + cs * v.y, v.z};};
-    const Ray local{to_cube(Vector3Subtract(ray.position, Vector3{c.position[0], c.position[1], c.position[2]})),
-      to_cube(ray.direction)};
-    const float h = c.edge * 0.5f * 1.3f;
-    const RayCollision hit = GetRayCollisionBox(local, BoundingBox{Vector3{-h, -h, -h}, Vector3{h, h, h}});
-    if (hit.hit && hit.distance < hit_distance) {
-      hit_distance = hit.distance;
-      hit_cube = vc.index;
-      hit_x = c.position[0];
-      hit_y = c.position[1];
+    if (vc.state != CubeState::Held) {   // in the jaws: not a target, and must not block the table
+      const CubeMarker & c = vc.marker;
+      boxes.push_back(PickBox{vc.index, {c.position[0], c.position[1], c.position[2]}, c.yaw, c.edge});
     }
   }
-  // the table plane
-  bool hit_table = false;
-  float tx = 0.0f, ty = 0.0f;
-  if (std::abs(ray.direction.z) > 1e-6f) {
-    const float t = (table_top_ - ray.position.z) / ray.direction.z;
-    if (t > 0 && t < hit_distance) {
-      hit_table = true;
-      tx = ray.position.x + t * ray.direction.x;
-      ty = ray.position.y + t * ray.direction.y;
-    }
-  }
-  if (hit_cube >= 0 && hit_table) {
-    hit_table = false;   // the cube is nearer than the table point behind it
-  }
-
-  std::lock_guard<std::mutex> lock(state.mutex);
-  CubeSelection & sel = state.selection;
-  const bool holding = !state.holding.cube.empty();
-  const int held = cube_index(state.holding.cube);
-  char buf[160];
-  sel.message.clear();
-  if (!holding) {
-    if (hit_cube >= 0) {
-      if (hit_cube != sel.cube) {
-        sel.fast_target = false;
-      }
-      sel.cube = hit_cube;
-      snprintf(buf, sizeof(buf), "selected K%d", hit_cube);
-    } else if (hit_table && sel.fast && sel.cube >= 0) {
-      // fast move: where the selected cube goes
-      const std::string problem = reach_problem(state.reach, tx, ty, true);
-      if (!problem.empty()) {
-        sel.message = problem;
-        sel.message_at = now_s();
-        return "refused: " + problem;
-      }
-      sel.fast_target = true;
-      sel.fx = tx;
-      sel.fy = ty;
-      snprintf(buf, sizeof(buf), "fast target %.1f, %.1f cm", tx * 100.0f, ty * 100.0f);
-    } else {
-      sel.cube = -1;
-      sel.fast_target = false;
-      if (hit_table) {
-        sel.has_click = true;
-        sel.cx = tx;
-        sel.cy = ty;
-      }
-      snprintf(buf, sizeof(buf), "deselected");
-    }
-    return buf;
-  }
-  if (hit_cube >= 0) {
-    if (hit_cube == held) {
-      sel.message = "K" + std::to_string(held) + " is the held cube";
-    } else {
-      // the held cube goes down on top of it: the same place band as a place on the table
-      // (2026-11-24: a stack on a cube at 38 cm was offered and the pick node refused it)
-      const std::string problem = reach_problem(state.reach, hit_x, hit_y, true);
-      sel.has_target = false;
-      if (!problem.empty()) {
-        sel.stack_on = -1;
-        sel.message = "cannot stack on K" + std::to_string(hit_cube) + ": " + problem;
-        return sel.message;
-      }
-      sel.stack_on = hit_cube;
-      snprintf(buf, sizeof(buf), "stack target K%d", hit_cube);
-      return buf;
-    }
-  } else if (hit_table) {
-    const std::string problem = reach_problem(state.reach, tx, ty, true);
-    if (problem.empty()) {
-      sel.has_target = true;
-      sel.x = tx;
-      sel.y = ty;
-      sel.stack_on = -1;
-      snprintf(buf, sizeof(buf), "place target %.1f, %.1f cm", tx * 100.0f, ty * 100.0f);
-      return buf;
-    }
-    sel.message = problem;
-    sel.has_target = false;
-    sel.stack_on = -1;
-  } else {
-    sel.has_target = false;
-    sel.stack_on = -1;
-    return "target cleared";
-  }
-  sel.message_at = now_s();
-  return "refused: " + sel.message;
+  return select_at(state, pick_scene(ray, boxes, table_top_));
 }
 
 void RobotView::draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 origin, ImVec2 size)
@@ -1599,6 +1496,11 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       in >> x >> y >> z;
       const Vector2 s = GetWorldToScreenEx(Vector3{x, y, z}, camera_, target_w_, target_h_);
       result = click(state, s);
+    } else if (cmd == "click_camera") {   // a click on the TOP CAMERA image where this base_link point shows
+      float x = 0, y = 0, z = 0;
+      in >> x >> y >> z;
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.test_camera_clicks.push_back({x, y, z});
     } else if (cmd == "click_view") {   // a click at a fraction of the view
       float u = 0, v = 0;
       in >> u >> v;
@@ -1710,6 +1612,7 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
     ImGui::End();
     return;
   }
+  state.table_top = table_top_;   // for the clicks on the top camera image
   JointValues q;
   Ghost ghost;
   bool task_running;

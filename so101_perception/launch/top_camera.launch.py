@@ -1,7 +1,7 @@
 """Fixed scene camera (a USB webcam beside the arm, Logitech C270 now): the wrist camera node with its
 topics renamed to top_camera/*, for viewing (dashboard TOP CAMERA panel) and for recording demos
 (so101_record_demos --cameras "wrist,top=/top_camera/image_raw"). With config/top_camera.yaml
-(scripts/top_camera_calib.py) it also publishes base_link -> top_camera_optical_frame, and with
+(scripts/top_camera_calib.py) it also publishes top_camera/camera_info and base_link -> top_camera_optical_frame, and with
 cubes:=tags (or true for the paper cubes) runs a cube detector on the full-resolution frames
 (top_camera/image_full/compressed) -> top_camera/cubes/detections, top_camera/cubes/tracked and the
 overlay top_camera/cubes/compressed. The wrist detector fills in from those detections where the wrist
@@ -47,7 +47,8 @@ def generate_launch_description():
             name="top_camera",
             parameters=[{"device": LaunchConfiguration("device"), "scale": LaunchConfiguration("scale"),
                          "fps": LaunchConfiguration("fps"), "frame_id": "top_camera_optical_frame",
-                         "rotate_180": False}],
+                         "rotate_180": False,
+                         "calibration_file": calib if os.path.exists(calib) else ""}],
             remappings=[("wrist_camera/image_raw", "top_camera/image_raw"),
                         ("wrist_camera/image_raw/compressed", "top_camera/image_raw/compressed"),
                         ("wrist_camera/camera_info", "top_camera/camera_info"),
