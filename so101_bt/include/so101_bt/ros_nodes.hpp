@@ -174,6 +174,7 @@ public:
         BT::InputPort<double>("y_cm", 0.0, "target y in base_link [cm]"),
         BT::InputPort<std::string>("on_cube_id", "", "stack on this cube instead"),
         BT::OutputPort<std::string>("failed_phase", "phase that failed, empty on success"),
+        BT::OutputPort<bool>("dropped", "the cube fell out of the jaws on the way: pick it again"),
       });
   }
 

@@ -26,7 +26,7 @@ from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import Point
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -165,6 +165,7 @@ PARAMS = {
     "held_current_ma": (12.0, "held: or the gripper current at/above this (real arm: 13-20 mA with the cube, 6 empty)"),
     "empty_current_ma": (10.0, "empty: current below this"),
     "current_window_s": (0.3, "the current is averaged over this"),
+    "drop_confirm_s": (0.25, "a held cube counts as dropped after the jaws read empty for this long"),
     "grip_settle_s": (0.4, "wait after the close before judging the grip"),
     "hold_ramp_s": (0.15, "time to move the command to the hold target"),
     "grasp_retries": (1, "retries after a contact outside the window"),
@@ -298,7 +299,9 @@ class PickPlaceNode(Node):
         self.min_open_deg = self.min_open_for(self.sg)
         self.busy = threading.Lock()
         self.status = {"state": "idle", "action": "", "cube": "", "phase": "", "held": None, "holding": None,
-                       "last": None}
+                       "last": None, "dropped": None}
+        self.drop_watch = sg.DropWatch(p.drop_confirm_s)
+        self.drop_reason = ""        # set by watch_grip during a goal, stops the carry
         self.state_pub = self.create_publisher(String, "~/state", QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self._holding = None
@@ -318,6 +321,8 @@ class PickPlaceNode(Node):
         self.create_service(Trigger, "~/overview", self.on_overview, callback_group=self.cg)
         self.create_timer(0.5, self.update_memory, callback_group=self.cg)
         self.create_timer(1.0, self.publish_state, callback_group=self.cg)
+        self.motion.abort_check = lambda: self.drop_reason
+        self.create_timer(0.05, self.watch_grip, callback_group=MutuallyExclusiveCallbackGroup())
         sim ="" if math.isnan(p.sim_contact_deg) else f", SIMULATED contact at {p.sim_contact_deg:.1f} deg (mock only)"
         self.get_logger().info(
             f"ready: /pick_cube, /place_cube; table_z {self.model.table_z * 1000:.1f} mm, expected contact "
@@ -343,6 +348,30 @@ class PickPlaceNode(Node):
         self.status.update(kw)
         if changed:
             self.publish_state()
+
+    def watch_grip(self):
+        """While a cube is held (idle, lift, carry, descent; not while the jaws open): has it fallen out?
+        Then the record is dropped, ~/state says so (`dropped`), and a running carry stops."""
+        held = self.holding
+        if held is None or self.status["phase"] == "release" or self.status["action"] == "open_gripper":
+            self.drop_watch.reset()
+            return
+        try:
+            g, cur = self.grip_measured_deg(), self.motion.gripper_current_ma(self.p.current_window_s)
+        except KeyError:          # no /joint_states yet
+            return
+        gone = sg.lost(g, held["hold_deg"], held["held_deg"], held.get("sg", self.sg), cur)
+        if not self.drop_watch.update(time.monotonic(), gone) or self.holding is not held:
+            return
+        why = f"the jaws closed from {held['held_deg']:.2f} to {g:.2f} deg, {cur:.0f} mA"
+        phase = self.status["phase"] or "idle"
+        self.get_logger().error(f"DROPPED {held['cube']} ({phase}): {why}")
+        self.status["dropped"] = {"cube": held["cube"], "phase": phase}
+        if self.goal is not None:
+            self.drop_reason = f"dropped {held['cube']}: {why}"
+        self.holding = None
+        self.motion.gripper_floor = self.nominal_floor_rad
+        self.drop_watch.reset()
 
     def publish_state(self):
         """~/state, JSON (see README "State topic")."""
@@ -443,6 +472,9 @@ class PickPlaceNode(Node):
         self.goal = SimpleNamespace(handle=gh, feedback_cls=feedback_cls)
         self.motion.cancel_check = lambda: gh.is_cancel_requested
         self.timer = PhaseTimer()
+        self.drop_reason = ""
+        if action == "pick":
+            self.status["dropped"] = None
         self.set_status(state="busy", action=action, cube=cube, phase="setup")
 
     def enter(self, phase):
@@ -464,6 +496,7 @@ class PickPlaceNode(Node):
 
     def end(self):
         self.motion.cancel_check = lambda: False
+        self.drop_reason = ""
         self.goal = None
         self.timer = None
         self.set_status(state="idle", action="", cube="", phase="")
@@ -1238,6 +1271,7 @@ class PickPlaceNode(Node):
                     d = plan.close_yaw - est.yaw
                     held_size[0 if abs(math.cos(d)) >= abs(math.sin(d)) else 1] = width / 1000
                 self.holding = {"cube": cube, "hold_deg": hold, "contact_deg": res.contact_angle_deg,
+                                "held_deg": float(self.grip_measured_deg()),
                                 "grasp_h": getattr(plan, "grasp_tip_rel", p.grasp_tip_height), "roll": plan.roll,
                                 "size": held_size, "width_mm": width, "sg": grip.P, "open_deg": grip.open_deg,
                                 "min_open_deg": grip.min_open_deg}
@@ -1310,7 +1344,7 @@ class PickPlaceNode(Node):
                                            self.motion.gripper_current_ma(self.p.current_window_s))
                 if state != sg.HELD:
                     raise Fail("setup", f"not holding a cube (PickCube first): {why}")
-                self.holding = {"cube": "cube (held at start)", "hold_deg": self.floor_deg, "contact_deg": g,
+                self.holding = {"cube": "cube (held at start)", "hold_deg": self.floor_deg, "contact_deg": g, "held_deg": g,
                                 "grasp_h": self.p.grasp_tip_height, "roll": self.motion.q_arm()[4],
                                 "size": np.full(3, self.edge), "sg": self.sg}
                 self.feedback("setup", f"a cube is between the jaws: {why}")
@@ -1406,6 +1440,8 @@ class PickPlaceNode(Node):
                             raise Fail("refine", r.error)
                 else:
                     self.feedback("refine", f"lower cube: no stable close-up ({why}): using the remembered pose")
+            if self.drop_reason:      # fell out between two moves
+                raise MotionError(self.drop_reason)
             phase = self.enter("descend")
             i = self.descend(plan, grip, stop_on_contact_ok=True)
             phase = self.enter("release")
@@ -1452,6 +1488,9 @@ class PickPlaceNode(Node):
             res.failed_phase = getattr(e, "phase", phase)
             res.message = getattr(e, "message", str(e))
             self.get_logger().error(f"place failed in {res.failed_phase}: {res.message}")
+            if self.drop_reason:
+                self.drop_reason = ""
+                self.hook.restore()   # nothing between the jaws: the gripper's normal torque limit
             res.message += self.finish_timing("place", held["cube"] if held else "", False, res.failed_phase)
             gh.abort()
             return res

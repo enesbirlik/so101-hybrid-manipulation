@@ -64,6 +64,7 @@ BT::NodeStatus PlaceCube::onResult(const Result & result)
 {
   setOutput("message", result.message);
   setOutput("failed_phase", result.failed_phase);
+  setOutput("dropped", !result.success && result.message.rfind("dropped ", 0) == 0);
   if (!result.success) {
     RCLCPP_WARN(logger(), "[%s] failed in %s: %s", name().c_str(), result.failed_phase.c_str(),
                 result.message.c_str());
