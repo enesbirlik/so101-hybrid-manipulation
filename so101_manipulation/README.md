@@ -408,3 +408,7 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 | `transit_clearance_mm` | `45.0` | lowest point (arm, camera, carried cube) above the table on transits; cubes are 30 mm tall |
 | `via_height` | `0.12` | tip height of the via pose above a target |
 | `table_z` | `NaN` | table surface in base_link; NaN = so101_kinematics.yaml |
+
+## Picking with the top camera alone
+
+`ros2 launch so101_perception top_camera.launch.py cubes:=tags` and `ros2 launch so101_manipulation pick_place.launch.py camera:=top` (`config/pick_place_top.yaml`): no wrist camera, no close-up at the hover. Real arm, 2026-12-22: 3 of 3 picks, cubes landed 5-9 mm from the target as the same camera sees it.
