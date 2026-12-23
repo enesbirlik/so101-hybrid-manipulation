@@ -1,6 +1,7 @@
 #include "pick_place_ui.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <mutex>
 #include <vector>
@@ -17,6 +18,15 @@ namespace so101_dashboard
 
 namespace
 {
+
+constexpr float DRAG_MIN_M = 0.02f;   // a cube dropped nearer than this to where it stands stays there
+
+std::string cm(float m)
+{
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%.1f", m * 100.0f);
+  return buf;
+}
 
 // A tooltip that also shows over a disabled button (why it is disabled).
 void tooltip(const char * text)
@@ -209,26 +219,24 @@ std::string select_at(State & state, const SceneHit & hit)
   sel.message.clear();
   if (!holding) {
     if (hit.cube >= 0) {
-      if (hit.cube != sel.cube) {
-        sel.fast_target = false;
-      }
-      sel.cube = hit.cube;
-      snprintf(buf, sizeof(buf), "selected K%d", hit.cube);
-    } else if (hit.table && sel.fast && sel.cube >= 0) {
-      // fast move: where the selected cube goes
+      sel.has_goal = false;
+      sel.cube = hit.cube == sel.cube ? -1 : hit.cube;   // a second click on it deselects
+      snprintf(buf, sizeof(buf), sel.cube < 0 ? "deselected" : "selected K%d", hit.cube);
+    } else if (hit.table && sel.cube >= 0) {
+      // where the selected cube goes (PUSH, FAST)
       const std::string problem = reach_problem(state.reach, hit.x, hit.y, true);
       if (!problem.empty()) {
         sel.message = problem;
         sel.message_at = now_s();
         return "refused: " + problem;
       }
-      sel.fast_target = true;
-      sel.fx = hit.x;
-      sel.fy = hit.y;
-      snprintf(buf, sizeof(buf), "fast target %.1f, %.1f cm", hit.x * 100.0f, hit.y * 100.0f);
+      sel.has_goal = true;
+      sel.goal_x = hit.x;
+      sel.goal_y = hit.y;
+      snprintf(buf, sizeof(buf), "target %.1f, %.1f cm", hit.x * 100.0f, hit.y * 100.0f);
     } else {
       sel.cube = -1;
-      sel.fast_target = false;
+      sel.has_goal = false;
       if (hit.table) {
         sel.has_click = true;
         sel.cx = hit.x;
@@ -277,6 +285,126 @@ std::string select_at(State & state, const SceneHit & hit)
   return "refused: " + sel.message;
 }
 
+bool drag_begin(State & state, int cube)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  std::string why = move_blocked(state);
+  if (why.empty() && cube == cube_index(state.holding.cube)) {
+    why = "K" + std::to_string(cube) + " is in the hand";
+  }
+  state.drag = CubeDrag{};
+  if (!why.empty()) {
+    state.selection.message = "K" + std::to_string(cube) + " cannot be moved now: " + why;
+    state.selection.message_at = now_s();
+    return false;
+  }
+  state.drag.cube = cube;
+  state.selection.cube = -1;   // the popup would cover the table
+  state.selection.has_goal = false;
+  state.selection.message.clear();
+  return true;
+}
+
+void drag_over(State & state, const SceneHit & hit)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  CubeDrag & d = state.drag;
+  d.has_target = hit.cube >= 0 || hit.table;
+  d.on = hit.cube;
+  d.push = ImGui::GetIO().KeyShift;
+  d.x = hit.cube >= 0 ? hit.cube_x : hit.x;
+  d.y = hit.cube >= 0 ? hit.cube_y : hit.y;
+  d.z = state.table_top;
+  d.problem.clear();
+  if (!d.has_target) {
+    return;
+  }
+  const auto below = state.tracked.find(hit.cube);
+  if (below != state.tracked.end()) {
+    d.z = below->second.position[2] + below->second.edge / 2;
+  }
+  const auto own = state.tracked.find(d.cube);
+  if (d.on < 0 && own != state.tracked.end() &&
+    std::hypot(own->second.position[0] - d.x, own->second.position[1] - d.y) < DRAG_MIN_M)
+  {
+    d.problem = "let go here: it stays";
+    return;
+  }
+  d.problem = d.push && d.on >= 0 ? "a push goes to a free place on the table" : reach_problem(state.reach, d.x, d.y, true);
+}
+
+std::string drag_drop(State & state)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  const CubeDrag d = state.drag;
+  state.drag = CubeDrag{};
+  if (d.cube < 0 || !d.has_target) {
+    return "drag cancelled";
+  }
+  const std::string name = "K" + std::to_string(d.cube);
+  std::string why = d.problem;
+  if (why.empty()) {
+    why = move_blocked(state);   // it may have changed since the drag began
+  }
+  if (!why.empty()) {
+    state.selection.message = name + " not moved: " + why;
+    state.selection.message_at = now_s();
+    return state.selection.message;
+  }
+  queue_move(state, d.cube, d.on, d.x, d.y, d.push);
+  return name + (d.push ? " pushed" : "") + (d.on >= 0 ? " -> on K" + std::to_string(d.on) : " -> " + cm(d.x) + ", " + cm(d.y) + " cm");
+}
+
+bool CubeDragger::update(State & state, const std::function<SceneHit(int skip)> & under)
+{
+  if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    cube_ = under(-1).cube;
+    phase_ = cube_ >= 0 ? Phase::Pressed : Phase::None;
+  }
+  if (phase_ == Phase::None) {
+    return false;
+  }
+  if (ImGui::IsItemActive()) {
+    // the same 4 px of travel that make a press a drag instead of a click
+    if (phase_ == Phase::Pressed && ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] >= 16.0f) {
+      phase_ = drag_begin(state, cube_) ? Phase::Dragging : Phase::Ended;
+    } else if (phase_ == Phase::Dragging) {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      if (state.drag.cube != cube_) {   // Esc
+        phase_ = Phase::Ended;
+      }
+    }
+    if (phase_ == Phase::Dragging) {
+      drag_over(state, ImGui::IsItemHovered() ? under(cube_) : SceneHit{});
+      CubeDrag d;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        d = state.drag;
+      }
+      if (!d.has_target) {
+        ImGui::SetTooltip("K%d: let go here to cancel", d.cube);
+      } else if (!d.problem.empty()) {
+        ImGui::SetTooltip("K%d: %s", d.cube, d.problem.c_str());
+      } else if (d.on >= 0) {
+        ImGui::SetTooltip("K%d on top of K%d", d.cube, d.on);
+      } else {
+        ImGui::SetTooltip("%s K%d to %.1f, %.1f cm%s", d.push ? "push" : "move", d.cube, d.x * 100.0f, d.y * 100.0f,
+          d.push ? "" : "   (Shift: push)");
+      }
+    }
+    return true;
+  }
+  if (phase_ == Phase::Dragging) {
+    if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {   // the window lost the mouse: not a drop
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.drag = CubeDrag{};
+    }
+    RCLCPP_INFO(rclcpp::get_logger("so101_dashboard"), "drag and drop: %s", drag_drop(state).c_str());
+  }
+  phase_ = Phase::None;
+  return true;
+}
+
 bool pick_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
@@ -310,6 +438,27 @@ bool stack_on_target(State & state, TaskRunner & tasks)
 
 namespace
 {
+// One action: the button over `width`, and "+Q" that adds the same step to the queue. Never wider than asked.
+bool action_button(const char * label, const ImVec4 & colour, float width, const char * why, const char * tip,
+  const QueueStep & step, float height = 30.0f)
+{
+  constexpr float QUEUE_W = 34.0f, GAP = 3.0f;
+  ImGui::PushID(label);
+  push_button_colour(colour);
+  ImGui::BeginDisabled(why != nullptr);
+  const bool pressed = ImGui::Button(label, ImVec2(std::max(40.0f, width - QUEUE_W - GAP), height));
+  ImGui::EndDisabled();
+  ImGui::PopStyleColor(4);
+  tooltip(why ? why : tip);
+  ImGui::SameLine(0, GAP);
+  if (ImGui::Button("+Q", ImVec2(QUEUE_W, height))) {
+    queue_add(step);
+  }
+  tooltip(("add '" + step.text() + "' to the QUEUE (F7)").c_str());
+  ImGui::PopID();
+  return pressed;
+}
+
 std::string manipulation_tool(const char * name)
 {
   try {
@@ -337,87 +486,73 @@ const char * script_blocked(const CubeUi & ui)
   return nullptr;
 }
 
-std::string cm(float m)
-{
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%.1f", m * 100.0f);
-  return buf;
-}
-
-// FAST MOVE and KNOCK OVER for the selected cube (nothing held)
-void draw_helper_commands(State & state, TaskRunner & tasks, const CubeUi & ui)
+// PUSH and FAST: the selected cube to the clicked table point
+void draw_move_actions(State & state, TaskRunner & tasks, const CubeUi & ui, bool compact)
 {
   const char * why = script_blocked(ui);
-  char label[64];
-  ImGui::Spacing();
-  CubeSelection sel = ui.sel;
-  bool changed = ImGui::Checkbox("fast move", &sel.fast);
-  tooltip("so101_fast_pick: the cube to a table point in about 3 s, in one motion.\n"
-    "No close-up, no hover trim, no contact watch, no clutter check: a clear table only.\n"
-    "Tick, then click the table where the cube should go.");
-  if (sel.fast) {
-    ImGui::SameLine();
-    if (!sel.fast_target) {
-      ImGui::TextColored(theme::DIM, "click the table: target");
-    } else {
-      snprintf(label, sizeof(label), "FAST K%d -> %s, %s", sel.cube, cm(sel.fx).c_str(), cm(sel.fy).c_str());
-      push_button_colour(theme::ROSE);
-      ImGui::BeginDisabled(why != nullptr);
-      if (ImGui::Button(label, ImVec2(0, 0))) {
-        fast_move_selected(state, tasks);
-      }
-      ImGui::EndDisabled();
-      ImGui::PopStyleColor(4);
-      tooltip(why ? why : "LOOK, then pick and place in one ~3 s chain; a skewed grip is put back and retried");
-      ImGui::SameLine();
-      if (ImGui::SmallButton("+Q##fast")) {
-        QueueStep s;
-        s.kind = QueueStep::Kind::Fast;
-        s.cube = sel.cube;
-        s.x = sel.fx;
-        s.y = sel.fy;
-        queue_add(s);
-      }
-    }
+  if (!ui.sel.has_goal) {
+    ImGui::TextColored(theme::DIM, "or click the table to move it");
+    return;
   }
-  // knock over
-  push_button_colour(theme::AMBER);
-  ImGui::BeginDisabled(why != nullptr);
-  if (ImGui::Button("KNOCK OVER", ImVec2(118, 0))) {
+  if (compact) {   // the TASKS panel says it next to the cube's position
+    ImGui::TextColored(theme::ROSE, "to %s, %s cm", cm(ui.sel.goal_x).c_str(), cm(ui.sel.goal_y).c_str());
+  }
+  QueueStep step;
+  step.cube = ui.sel.cube;
+  step.x = ui.sel.goal_x;
+  step.y = ui.sel.goal_y;
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float half = (ImGui::GetContentRegionAvail().x - gap) / 2;
+  step.kind = QueueStep::Kind::Push;
+  if (action_button("PUSH", theme::AMBER, half, why,
+    "so101_push: slides it there over the table, not gripped, around other cubes; the camera checks\n"
+    "and a short push corrects (~15-30 s). Flat things on the table are not seen: keep them off the way", step))
+  {
+    push_selected(state, tasks);
+  }
+  ImGui::SameLine(0, gap);
+  step.kind = QueueStep::Kind::Fast;
+  if (action_button("FAST", theme::ROSE, half, why,
+    "so101_fast_pick: LOOK, then pick and place in one ~3 s motion; a skewed grip is put back and retried.\n"
+    "No close-up, hover trim, contact watch or clutter check: a clear table only", step))
+  {
+    fast_move_selected(state, tasks);
+  }
+}
+
+// KNOCK OVER with its direction (TASKS panel)
+void draw_knock_action(State & state, TaskRunner & tasks, const CubeUi & ui)
+{
+  CubeSelection sel = ui.sel;
+  const char * why = script_blocked(ui);
+  QueueStep step;
+  step.kind = QueueStep::Kind::Knock;
+  step.cube = sel.cube;
+  step.dir = sel.topple_dir;
+  step.top = sel.topple_top_only;
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float half = (ImGui::GetContentRegionAvail().x - gap) / 2;
+  if (action_button("KNOCK OVER", theme::AMBER, half, why,
+    "so101_topple: sweep the closed jaws through the stack that holds this cube, every level\n"
+    "from the top down, and again for what still stands. 'top only' on a single cube nudges it\n"
+    "out of a cluster. mid = sideways toward the middle of the table (cubes stay in reach)", step, 26.0f))
+  {
     knock_over_selected(state, tasks);
   }
-  ImGui::EndDisabled();
-  ImGui::PopStyleColor(4);
-  bool knock_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  tooltip(why ? why : "so101_topple: sweep the closed jaws through the stack that holds this cube, every level\n"
-    "from the top down, and again for what still stands. 'top only' on a single cube nudges it\n"
-    "out of a cluster. mid = sideways toward the middle of the table (cubes stay in reach)");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(70);
-  changed |= ImGui::Combo("##dir", &sel.topple_dir, TOPPLE_DIRS, IM_ARRAYSIZE(TOPPLE_DIRS));
-  knock_hovered |= ImGui::IsItemHovered() || ImGui::IsItemActive();
+  bool hovered = ImGui::IsItemHovered();
+  const ImVec2 a = ImGui::GetItemRectMin();
+  hovered |= ImGui::IsMouseHoveringRect(ImVec2(a.x - half, a.y), ImGui::GetItemRectMax());
+  ImGui::SameLine(0, gap);
+  ImGui::SetNextItemWidth(78);
+  bool changed = ImGui::Combo("##dir", &sel.topple_dir, TOPPLE_DIRS, IM_ARRAYSIZE(TOPPLE_DIRS));
+  hovered |= ImGui::IsItemHovered() || ImGui::IsItemActive();
   ImGui::SameLine();
   changed |= ImGui::Checkbox("top only", &sel.topple_top_only);
-  knock_hovered |= ImGui::IsItemHovered();
-  ImGui::SameLine();
-  if (ImGui::SmallButton("+Q##knock")) {
-    QueueStep s;
-    s.kind = QueueStep::Kind::Knock;
-    s.cube = sel.cube;
-    s.dir = sel.topple_dir;
-    s.top = sel.topple_top_only;
-    queue_add(s);
-  }
-  knock_hovered |= ImGui::IsItemHovered();
-  if (knock_hovered) {
+  hovered |= ImGui::IsItemHovered();
+  if (hovered || changed) {
     std::lock_guard<std::mutex> lock(state.mutex);
-    state.selection.knock_hover_at = now_s();
-  }
-  if (changed) {
-    std::lock_guard<std::mutex> lock(state.mutex);
-    state.selection.fast = sel.fast;
-    if (!sel.fast) {
-      state.selection.fast_target = false;
+    if (hovered) {
+      state.selection.knock_hover_at = now_s();
     }
     state.selection.topple_dir = sel.topple_dir;
     state.selection.topple_top_only = sel.topple_top_only;
@@ -446,6 +581,12 @@ bool start_fast(TaskRunner & tasks, int cube, float x, float y)
   return !tool.empty() && tasks.start_process("FAST K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
 }
 
+bool start_push(TaskRunner & tasks, int cube, float x, float y)
+{
+  const std::string tool = manipulation_tool("so101_push");
+  return !tool.empty() && tasks.start_process("PUSH K" + std::to_string(cube), {tool, std::to_string(cube), cm(x), cm(y)});
+}
+
 bool start_show(TaskRunner & tasks)
 {
   static const std::string script =
@@ -470,10 +611,19 @@ bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only)
 bool fast_move_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
-  if (ui.sel.cube < 0 || !ui.sel.fast || !ui.sel.fast_target || script_blocked(ui)) {
+  if (ui.sel.cube < 0 || !ui.sel.has_goal || script_blocked(ui)) {
     return false;
   }
-  return start_fast(tasks, ui.sel.cube, ui.sel.fx, ui.sel.fy);
+  return start_fast(tasks, ui.sel.cube, ui.sel.goal_x, ui.sel.goal_y);
+}
+
+bool push_selected(State & state, TaskRunner & tasks)
+{
+  const CubeUi ui = cube_ui(state, tasks);
+  if (ui.sel.cube < 0 || !ui.sel.has_goal || script_blocked(ui)) {
+    return false;
+  }
+  return start_push(tasks, ui.sel.cube, ui.sel.goal_x, ui.sel.goal_y);
 }
 
 bool knock_over_selected(State & state, TaskRunner & tasks)
@@ -485,38 +635,33 @@ bool knock_over_selected(State & state, TaskRunner & tasks)
   return start_knock(tasks, ui.sel.cube, ui.sel.topple_dir, ui.sel.topple_top_only);
 }
 
-void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, const char * id)
+void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, bool compact)
 {
-  ImGui::PushID(id);
+  ImGui::PushID(compact ? "popup" : "tasks");
   char label[64];
+  const float width = ImGui::GetContentRegionAvail().x;
+  QueueStep step;
   if (!holding(ui)) {
     if (ui.sel.cube < 0) {
-      ImGui::TextColored(theme::DIM, "click a cube in the 3D view to select it");
+      ImGui::TextColored(theme::DIM, "click a cube in the 3D view or on the camera image");
       ImGui::PopID();
       return;
     }
-    const char * why = blocked(ui, ui.pick_online, "/pick_cube");
     snprintf(label, sizeof(label), "PICK K%d", ui.sel.cube);
-    push_button_colour(theme::CYAN);
-    ImGui::BeginDisabled(why != nullptr);
-    if (ImGui::Button(label, ImVec2(150, 34))) {
+    step.kind = QueueStep::Kind::Pick;
+    step.cube = ui.sel.cube;
+    if (action_button(label, theme::CYAN, width, blocked(ui, ui.pick_online, "/pick_cube"),
+      "find the cube with the camera, grasp it from above (/pick_cube); STOP cancels", step))
+    {
       pick_selected(state, tasks);
     }
-    ImGui::EndDisabled();
-    ImGui::PopStyleColor(4);
-    tooltip(why ? why : "find the cube with the wrist camera, grasp it from above (/pick_cube); STOP cancels");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+Q##pick")) {
-      QueueStep s;
-      s.kind = QueueStep::Kind::Pick;
-      s.cube = ui.sel.cube;
-      queue_add(s);
-    }
-    tooltip("add 'pick' for this cube to the QUEUE (F7)");
     if (ui.selected_seen && !reach_problem(ui.reach, ui.selected_x, ui.selected_y).empty()) {
       ImGui::TextColored(theme::AMBER, "outside the reach band: the pick may fail");
     }
-    draw_helper_commands(state, tasks, ui);
+    draw_move_actions(state, tasks, ui, compact);
+    if (!compact) {
+      draw_knock_action(state, tasks, ui);
+    }
     ImGui::PopID();
     return;
   }
@@ -524,51 +669,30 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
   const char * why = blocked(ui, ui.place_online, "/place_cube");
   if (ui.sel.stack_on >= 0) {
     snprintf(label, sizeof(label), "STACK ON K%d", ui.sel.stack_on);
-    push_button_colour(theme::AMBER);
-    ImGui::BeginDisabled(why != nullptr);
-    if (ImGui::Button(label, ImVec2(260, 34))) {
+    step.kind = QueueStep::Kind::Stack;
+    step.cube = ui.sel.stack_on;
+    if (action_button(label, theme::AMBER, width, why,
+      "put the held cube on top of this one (/place_cube on_cube_id), with its yaw; the hand leaves the\n"
+      "third level with the jaws wide open and a small lean (3-level towers built on the real arm)", step))
+    {
       stack_on_target(state, tasks);
     }
-    ImGui::EndDisabled();
-    ImGui::PopStyleColor(4);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+Q##stack")) {
-      QueueStep s;
-      s.kind = QueueStep::Kind::Stack;
-      s.cube = ui.sel.stack_on;
-      queue_add(s);
-    }
-    tooltip(why ? why : "put the held cube on top of this one (/place_cube on_cube_id); the hand leaves the\n"
-      "third level with the jaws wide open and a small lean (3-level towers built on the real arm)");
-  } else if (ui.sel.has_target) {
-    snprintf(label, sizeof(label), "PLACE HERE (%.1f, %.1f) cm", ui.sel.x * 100.0f, ui.sel.y * 100.0f);
-    push_button_colour(theme::OK);
-    ImGui::BeginDisabled(why != nullptr);
-    if (ImGui::Button(label, ImVec2(260, 34))) {
-      place_at_target(state, tasks);
-    }
-    ImGui::EndDisabled();
-    ImGui::PopStyleColor(4);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+Q##place")) {
-      QueueStep s;
-      s.kind = QueueStep::Kind::Place;
-      s.x = ui.sel.x;
-      s.y = ui.sel.y;
-      s.yaw = ui.sel.any_yaw ? NAN : ui.sel.yaw_deg;
-      queue_add(s);
-    }
-    tooltip(why ? why : "put the held cube down here (/place_cube); STOP cancels");
-  } else {
-    ImGui::TextColored(theme::DIM, "click the table inside the green ring to put %s down,\n"
-      "or another cube to stack on it", held_name(ui).c_str());
     ImGui::PopID();
     return;
   }
-  if (ui.sel.stack_on >= 0) {   // a stacked cube takes the lower cube's yaw (pick node)
-    ImGui::TextColored(theme::DIM, "yaw: that of K%d", ui.sel.stack_on);
+  if (!ui.sel.has_target) {
+    ImGui::TextColored(theme::DIM, "click the table inside the green ring to put %s\n"
+      "down, or another cube to stack on it", held_name(ui).c_str());
     ImGui::PopID();
     return;
+  }
+  snprintf(label, sizeof(label), "PLACE AT %.1f, %.1f", ui.sel.x * 100.0f, ui.sel.y * 100.0f);
+  step.kind = QueueStep::Kind::Place;
+  step.x = ui.sel.x;
+  step.y = ui.sel.y;
+  step.yaw = ui.sel.any_yaw ? NAN : ui.sel.yaw_deg;
+  if (action_button(label, theme::OK, width, why, "put the held cube down here (/place_cube); STOP cancels", step)) {
+    place_at_target(state, tasks);
   }
   // the cube's yaw on the table
   CubeSelection sel = ui.sel;
@@ -576,8 +700,8 @@ void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, con
   tooltip("let the pick node choose the yaw with the smallest wrist roll change");
   if (!sel.any_yaw) {
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(150);
-    changed |= ImGui::SliderFloat("yaw", &sel.yaw_deg, -45.0f, 45.0f, "%.0f deg");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    changed |= ImGui::SliderFloat("##yaw", &sel.yaw_deg, -45.0f, 45.0f, "yaw %.0f deg");
   }
   if (changed) {
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -591,73 +715,40 @@ void draw_cube_section(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
   ImGui::SeparatorText("CUBES");
+  CameraCheck check;
+  bool top, any;
+  std::string dropped, dropped_phase;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    check = state.camera_check;
+    top = state.cubes_from_top;
+    any = !state.tracked.empty() || !state.cubes.empty();
+    dropped = state.pick_node.dropped_cube;
+    dropped_phase = state.pick_node.dropped_phase;
+  }
 
-  // pick node availability
-  ImGui::TextColored(theme::DIM, "PICK NODE");
-  ImGui::SameLine();
-  if (ui.pick_online && ui.place_online) {
-    ImGui::TextColored(theme::OK, "online");
-  } else if (ui.pick_online || ui.place_online) {
-    ImGui::TextColored(theme::AMBER, "%s only", ui.pick_online ? "/pick_cube" : "/place_cube");
+  // one line: pick node, the camera the cubes come from, what is held
+  const bool both = ui.pick_online && ui.place_online;
+  if (!both) {
+    ImGui::TextColored(theme::AMBER, ui.pick_online ? "/pick_cube only" : ui.place_online ? "/place_cube only" : "PICK NODE OFFLINE");
   } else {
-    ImGui::TextColored(theme::DIM, "offline");
+    ImGui::TextColored(ui.node_busy ? theme::AMBER : theme::OK, ui.node_busy ? "pick node busy" : "pick node ready");
   }
   tooltip("so101_manipulation's action servers /pick_cube and /place_cube\n"
     "(ros2 launch so101_manipulation pick_place.launch.py)");
-  if (ui.node_state) {
-    ImGui::SameLine();
-    ImGui::TextColored(ui.node_busy ? theme::AMBER : theme::DIM, ui.node_busy ? " busy" : " idle");
+  ImGui::SameLine(0, 20);
+  ImGui::TextColored(any ? theme::TEXT : theme::DIM, !any ? "no cubes seen" : top ? "top camera" : "wrist camera");
+  float dx = 0.0f, dy = 0.0f;
+  if (any && top && check.mean(dx, dy)) {
+    char tip[160];
+    snprintf(tip, sizeof(tip), "where the camera reads a cube minus where the arm put it,\n"
+      "mean of the last places (up to 3): %+.0f, %+.0f mm", dx * 1000, dy * 1000);
+    tooltip(tip);
   }
-
-  // which camera the cubes come from, and how well the top camera agrees with the arm
-  {
-    CameraCheck check;
-    bool top, any;
-    std::string dropped, dropped_phase;
-    {
-      std::lock_guard<std::mutex> lock(state.mutex);
-      check = state.camera_check;
-      top = state.cubes_from_top;
-      any = !state.tracked.empty() || !state.cubes.empty();
-      dropped = state.pick_node.dropped_cube;
-      dropped_phase = state.pick_node.dropped_phase;
-    }
-    if (any) {
-      ImGui::TextColored(theme::DIM, "SEEN BY  ");
-      ImGui::SameLine();
-      ImGui::TextColored(theme::TEXT, "%s", top ? "top camera" : "wrist camera");
-      float dx = 0.0f, dy = 0.0f;
-      if (top && check.mean(dx, dy)) {
-        ImGui::SameLine();
-        ImGui::TextColored(check.moved() ? theme::ALERT : theme::DIM, "(%+.0f, %+.0f mm from the arm)", dx * 1000, dy * 1000);
-        tooltip("where the camera reads a cube minus where the arm put it, mean of the last places (up to 3)");
-      }
-    }
-    if (check.moved()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, theme::ALERT);
-      ImGui::TextWrapped("TOP CAMERA MOVED? It disagrees with the arm: calibrate it again (top_camera_held_calib.py)");
-      ImGui::PopStyleColor();
-    }
-    if (!dropped.empty()) {
-      const int k = cube_index(dropped);
-      ImGui::PushStyleColor(ImGuiCol_Text, theme::ALERT);
-      ImGui::TextWrapped("DROPPED %s (%s): pick it again", k >= 0 ? ("K" + std::to_string(k)).c_str() : dropped.c_str(),
-        dropped_phase.c_str());
-      ImGui::PopStyleColor();
-    }
-  }
-
-  // held cube
-  ImGui::TextColored(theme::DIM, "HOLDING  ");
-  ImGui::SameLine();
+  ImGui::SameLine(0, 20);
   if (holding(ui)) {
-    if (ui.held >= 0) {
-      ImGui::TextColored(theme::AMBER, "K%d", ui.held);
-    } else {
-      ImGui::TextColored(theme::AMBER, "%s", ui.holding.cube.c_str());
-    }
-    ImGui::SameLine();
-    ImGui::TextColored(theme::DIM, "%s(%s)", ui.holding.uncertain ? "maybe " : "", ui.holding.source.c_str());
+    ImGui::TextColored(theme::AMBER, "%sholding %s", ui.holding.uncertain ? "maybe " : "", held_name(ui).c_str());
+    tooltip(("from: " + ui.holding.source).c_str());
     if (!ui.node_state) {
       ImGui::SameLine();
       if (ImGui::SmallButton("forget")) {
@@ -666,37 +757,54 @@ void draw_cube_section(State & state, TaskRunner & tasks)
       tooltip("the dashboard forgets the held cube (nothing moves): after the cube was taken out by hand");
     }
   } else {
-    ImGui::TextColored(theme::DIM, "nothing");
+    ImGui::TextColored(theme::DIM, "hand empty");
   }
+  ImGui::PushStyleColor(ImGuiCol_Text, theme::ALERT);
+  if (check.moved()) {
+    ImGui::TextWrapped("TOP CAMERA MOVED? It reads cubes %+.0f, %+.0f mm from where the arm put them: calibrate it again "
+      "(top_camera_held_calib.py)", dx * 1000, dy * 1000);
+  }
+  if (!dropped.empty()) {
+    const int k = cube_index(dropped);
+    ImGui::TextWrapped("DROPPED %s (%s): pick it again", k >= 0 ? ("K" + std::to_string(k)).c_str() : dropped.c_str(),
+      dropped_phase.c_str());
+  }
+  ImGui::PopStyleColor();
 
-  draw_cube_actions(state, tasks, ui, "tasks");
-
-  // fast move calibration: the arm's static error over the table, used by FAST
-  {
-    const char * why = script_blocked(ui);
-    ImGui::BeginDisabled(why != nullptr);
-    if (ImGui::Button("CALIBRATE FAST", ImVec2(150, 0))) {
-      const std::string tool = manipulation_tool("so101_fast_pick");
-      if (!tool.empty()) {
-        tasks.start_process("CALIBRATE FAST", {tool, "--calibrate"});
-      }
+  if (!holding(ui) && ui.sel.cube >= 0) {
+    ImGui::TextColored(theme::CYAN, "K%d", ui.sel.cube);
+    if (ui.selected_seen) {
+      ImGui::SameLine();
+      ImGui::TextColored(theme::DIM, "at %s, %s cm", cm(ui.selected_x).c_str(), cm(ui.selected_y).c_str());
     }
-    ImGui::EndDisabled();
-    tooltip(why ? why : "so101_fast_pick --calibrate: the hand stops 5 cm over 12 table points (about 1 min)\n"
-      "and the static error of every joint is saved; FAST adds it to its commands, like the pick\n"
-      "node's hover trim. Run it again after the gains or the friction offset change");
-    ImGui::SameLine();
+    if (ui.sel.has_goal) {
+      ImGui::SameLine();
+      ImGui::TextColored(theme::ROSE, "-> %s, %s cm", cm(ui.sel.goal_x).c_str(), cm(ui.sel.goal_y).c_str());
+    }
   }
-  // look at the table
-  const bool look_ok = ui.look_online && !ui.running && !ui.limp;
-  ImGui::BeginDisabled(!look_ok);
-  if (ImGui::Button("LOOK", ImVec2(118, 0))) {
-    tasks.start_look();
+  draw_cube_actions(state, tasks, ui, false);
+}
+
+const char * look_blocked(const CubeUi & ui)
+{
+  return !ui.look_online ? "no /cube_pick_place/overview service (this pick node does not offer it)" :
+         ui.running ? "a task is running" : ui.limp ? "the torque is off" : nullptr;
+}
+
+void draw_fast_calibration(State & state, TaskRunner & tasks)
+{
+  const char * why = script_blocked(cube_ui(state, tasks));
+  ImGui::BeginDisabled(why != nullptr);
+  if (ImGui::Button("CALIBRATE FAST", ImVec2(170, 0))) {
+    const std::string tool = manipulation_tool("so101_fast_pick");
+    if (!tool.empty()) {
+      tasks.start_process("CALIBRATE FAST", {tool, "--calibrate"});
+    }
   }
   ImGui::EndDisabled();
-  tooltip(!ui.look_online ? "no /cube_pick_place/overview service (this pick node does not offer it)" :
-    ui.running ? "a task is running" : ui.limp ? "the torque is off" :
-    "the arm to a pose where the wrist camera sees the table (/cube_pick_place/overview)");
+  tooltip(why ? why : "so101_fast_pick --calibrate: the hand stops 5 cm over 12 table points (about 1 min)\n"
+    "and the static error of every joint is saved; FAST adds it to its commands, like the pick\n"
+    "node's hover trim. Run it again after the gains or the friction offset change");
 }
 
 }  // namespace so101_dashboard

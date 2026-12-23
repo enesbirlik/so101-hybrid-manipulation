@@ -53,7 +53,7 @@ Hypotheses, metrics, and the planned experiment protocol: [docs/research/experim
   <img src="docs/media/2026-11-22-dashboard-3d-tasks.gif" alt="Dashboard 3D view while the real arm runs UNFOLD, ZERO and REST" width="600">
 </p>
 
-![Dashboard with the 3D view, camera, tasks, joint telemetry and plots](docs/media/2026-11-22-dashboard.png)
+![Dragging a cube in the dashboard while the arm picks another one: 3D view, top camera, tasks, queue, telemetry](docs/media/2026-12-23-dashboard.png)
 
 ## Roadmap
 

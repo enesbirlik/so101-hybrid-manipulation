@@ -94,18 +94,21 @@ def cube_key(cube_id) -> str:
     return f"cube_{int(s)}"
 
 
-def cube_topics(node, wait_s=2.0, sleep=time.sleep):
+def cube_topics(node, wait_s=2.0, sleep=time.sleep, none_s=8.0):
     """(tracked topic, detections topic, True when it is the top camera): the wrist camera's detector, or
-    the fixed top camera's while nothing publishes the wrist's. For the helper commands."""
-    end = time.monotonic() + wait_s
+    the fixed top camera's while nothing publishes the wrist's. For the helper commands. The wrist's gets
+    `wait_s` to show up; with neither there it waits up to `none_s` (on a busy PC discovery took 2.9 s,
+    2026-12-22: the commands then listened to the dead wrist camera and saw no cube)."""
+    t0 = time.monotonic()
     while True:
         if node.count_publishers("/cubes/detections"):
-            return "/cubes/tracked", "/cubes/detections", False
-        if time.monotonic() >= end:
+            break
+        waited = time.monotonic() - t0
+        if waited >= wait_s and node.count_publishers("/top_camera/cubes/detections"):
+            return "/top_camera/cubes/tracked", "/top_camera/cubes/detections", True
+        if waited >= max(wait_s, none_s):
             break
         sleep(0.05)
-    if node.count_publishers("/top_camera/cubes/detections"):
-        return "/top_camera/cubes/tracked", "/top_camera/cubes/detections", True
     return "/cubes/tracked", "/cubes/detections", False
 
 

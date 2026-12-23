@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-21",
+  "updated": "2026-12-23",
   "steps": [
     {
       "id": "parts-bom-print",
@@ -49,7 +49,7 @@
         "tr": "Behavior Tree + gösterim verisi + VLA politikası",
         "en": "Behavior Tree + demonstration data + VLA policy"
       },
-      "status": "todo"
+      "status": "active"
     },
     {
       "id": "hybrid-benchmark",

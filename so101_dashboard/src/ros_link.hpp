@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -230,10 +231,9 @@ struct CubeSelection
   float x = 0.0f, y = 0.0f; // that point, base_link [m]
   float yaw_deg = 0.0f;     // yaw of the placed cube
   bool any_yaw = false;     // NaN to the action: the smallest wrist roll change
-  // fast move (so101_fast_pick): with a cube selected and nothing held, a table click sets the target
-  bool fast = false;        // the next table click is the fast-move target
-  bool fast_target = false;
-  float fx = 0.0f, fy = 0.0f;
+  // PUSH / FAST: with a cube selected and nothing held, a table click sets where it goes
+  bool has_goal = false;
+  float goal_x = 0.0f, goal_y = 0.0f;
   // knock over (so101_topple)
   int topple_dir = 0;       // index into TOPPLE_DIRS
   bool topple_top_only = false;
@@ -242,6 +242,18 @@ struct CubeSelection
   double knock_hover_at = -1.0;   // now_s() while the KNOCK OVER controls are hovered: the 3D view previews the sweep
   std::string message;      // why the last click was refused
   double message_at = -1.0;
+};
+
+// Drag and drop: a cube dragged with the mouse, in the 3D view or on the top camera image.
+struct CubeDrag
+{
+  int cube = -1;            // the dragged cube, -1: none
+  bool push = false;        // Shift: slide it there over the table, not gripped (so101_push)
+  bool has_target = false;  // over a cube or a table point where it could go
+  int on = -1;              // over this cube: stack on it, -1: the table point x, y
+  float x = 0.0f, y = 0.0f; // the target, base_link [m]
+  float z = 0.0f;           // what it would stand on
+  std::string problem;      // why it cannot go there, empty: it can
 };
 
 struct TaskStatus
@@ -312,7 +324,10 @@ struct State
   PlacedResult placed;
   ReachTable reach;
   CubeSelection selection;
+  CubeDrag drag;
+  std::atomic<uint64_t> stops{0};      // +1 per STOP: the queue starts nothing after it
   std::deque<std::string> test_commands;   // SO101_DASHBOARD_TEST=1: from /so101_dashboard/test
+  std::deque<std::string> view_commands;   // ... those the main loop leaves to the 3D view
   std::string focus_window;                // test hook: bring this panel to the front next frame
   std::string screenshot;                  // file name of a requested screenshot (test hook)
   PerfStats perf;                          // GUI thread only

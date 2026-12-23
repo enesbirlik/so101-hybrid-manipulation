@@ -2,9 +2,9 @@
 // and the checks behind them. The selection itself is made by clicking in the 3D view (robot_view).
 #pragma once
 
-#include <string>
-
 #include <array>
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <raylib.h>
@@ -21,6 +21,9 @@ class TaskRunner;
 // publishes one; else this fixed ring (vertical jaws, older pick nodes).
 constexpr float REACH_MIN_M = 0.15f;
 constexpr float REACH_MAX_M = 0.29f;
+
+// A cube seen by the detector within this long is drawn as live, in the 3D view and on the camera image [s].
+constexpr double CUBE_LIVE_S = 1.5;
 
 // Which band of the reach table: where some / every cube yaw can be picked, or where a held cube
 // can be put down (vertical jaws; a table without place columns gives the some-yaw pick band).
@@ -78,6 +81,24 @@ SceneHit pick_scene(const Ray & ray, const std::vector<PickBox> & boxes, float t
 // a cube is held, sets the place or stack target. Returns what it did (for the log).
 std::string select_at(State & state, const SceneHit & hit);
 
+// Drag and drop: press on a cube, drag it to a table point or onto another cube, let go: the arm picks it and
+// puts it there (queue_move). One per view, updated each frame right after the view's InvisibleButton.
+// `under(skip)`: what the mouse is over, without cube `skip`. True while the mouse button belongs to a cube.
+class CubeDragger
+{
+public:
+  bool update(State & state, const std::function<SceneHit(int skip)> & under);
+
+private:
+  enum class Phase {None, Pressed, Dragging, Ended};   // Ended: refused or cancelled, until the button is up
+  Phase phase_ = Phase::None;
+  int cube_ = -1;
+};
+// Its steps, also for the test hook. begin: false when the cube cannot be moved now (the views say why).
+bool drag_begin(State & state, int cube);
+void drag_over(State & state, const SceneHit & hit);
+std::string drag_drop(State & state);   // what it did (for the log)
+
 // The actions behind the buttons (and the test hook). Each returns false when it did not start.
 bool pick_selected(State & state, TaskRunner & tasks);
 bool place_at_target(State & state, TaskRunner & tasks);
@@ -89,6 +110,9 @@ constexpr const char * TOPPLE_DIRS[] = {"mid", "out", "in", "left", "right"};
 bool fast_move_selected(State & state, TaskRunner & tasks);
 // the same scripts with explicit arguments (the queue): cube number, target [m], direction index
 bool start_fast(TaskRunner & tasks, int cube, float x, float y);
+// so101_push: slides the cube to the same target over the table, not gripped
+bool push_selected(State & state, TaskRunner & tasks);
+bool start_push(TaskRunner & tasks, int cube, float x, float y);
 // so101_showcase.py --go: a 32 s choreography, FAST moves (two loops)
 bool start_show(TaskRunner & tasks);
 bool start_knock(TaskRunner & tasks, int cube, int dir, bool top_only);
@@ -101,9 +125,12 @@ int pick_clearance(float nearest_cm);
 bool knock_over_selected(State & state, TaskRunner & tasks);
 
 // The controls for the present selection: PICK K<n>, or PLACE HERE / STACK ON with the yaw.
-// `id` keeps the widgets of the popup and of the TASKS panel apart.
-void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, const char * id);
-// The CUBES section of the TASKS panel: pick node, holding, selection, actions, LOOK.
+// Fills the width it is given. `compact`: the 3D view's popup, without KNOCK OVER.
+void draw_cube_actions(State & state, TaskRunner & tasks, const CubeUi & ui, bool compact);
+// The CUBES section of the TASKS panel: pick node, camera, holding, warnings, the actions.
 void draw_cube_section(State & state, TaskRunner & tasks);
+// Why LOOK cannot run now, or nullptr.
+const char * look_blocked(const CubeUi & ui);
+void draw_fast_calibration(State & state, TaskRunner & tasks);
 
 }  // namespace so101_dashboard

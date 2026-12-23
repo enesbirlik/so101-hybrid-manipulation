@@ -24,6 +24,7 @@ struct Queue
   size_t next = 0;           // the step to start next (or the one running while `awaiting`)
   bool awaiting = false;     // a step was started; wait for its task to finish
   uint64_t finished_at_start = 0;
+  uint64_t stops = 0;        // State::stops when it was started: a STOP since then ends it
   double started = 0.0;
   std::string message;
   bool message_ok = true;
@@ -63,6 +64,7 @@ bool start_step(const QueueStep & s, TaskRunner & tasks)
     case K::Place: return tasks.start_place(s.x, s.y, s.yaw, -1);
     case K::Stack: return tasks.start_place(0.0, 0.0, NAN, s.cube);
     case K::Fast: return start_fast(tasks, s.cube, s.x, s.y);
+    case K::Push: return start_push(tasks, s.cube, s.x, s.y);
     case K::Knock: return start_knock(tasks, s.cube, s.dir, s.top);
     case K::Look: return tasks.start_look();
   }
@@ -79,6 +81,7 @@ std::string QueueStep::text() const
     case K::Place: return "place " + fmt_cm(x) + " " + fmt_cm(y) + (std::isnan(yaw) ? "" : " " + fmt_cm(yaw / 100.0f));
     case K::Stack: return "stack " + std::to_string(cube);
     case K::Fast: return "fast " + std::to_string(cube) + " " + fmt_cm(x) + " " + fmt_cm(y);
+    case K::Push: return "push " + std::to_string(cube) + " " + fmt_cm(x) + " " + fmt_cm(y);
     case K::Knock: return "knock " + std::to_string(cube) + " " + TOPPLE_DIRS[dir] + (top ? " top" : "");
     case K::Look: return "look";
   }
@@ -108,8 +111,8 @@ bool parse_step(const std::string & line, QueueStep & out, std::string & why)
     } else if ((cmd == "stack" || cmd == "on") && a.size() == 1) {
       s.kind = K::Stack;
       s.cube = cube_number(a[0]);
-    } else if (cmd == "fast" && a.size() == 3) {
-      s.kind = K::Fast;
+    } else if ((cmd == "fast" || cmd == "push") && a.size() == 3) {
+      s.kind = cmd == "fast" ? K::Fast : K::Push;
       s.cube = cube_number(a[0]);
       s.x = std::stof(a[1]) / 100.0f;
       s.y = std::stof(a[2]) / 100.0f;
@@ -136,7 +139,7 @@ bool parse_step(const std::string & line, QueueStep & out, std::string & why)
     } else if (cmd == "look" && a.empty()) {
       s.kind = K::Look;
     } else {
-      why = "pick N | place X Y [YAW] | stack N | fast N X Y | knock N [dir] [top] | look  (cm, deg)";
+      why = "pick N | place X Y [YAW] | stack N | fast N X Y | push N X Y | knock N [dir] [top] | look  (cm, deg)";
       return false;
     }
   } catch (const std::exception &) {
@@ -152,12 +155,98 @@ void queue_add(const QueueStep & step)
   queue().steps.push_back(step);
 }
 
-void queue_start()
+std::string move_blocked(const State & state)
+{
+  const Queue & q = queue();
+  if (state.torque == 0.0) {
+    return "the torque is off";
+  }
+  if (q.running) {
+    return "";   // it goes after the steps under way
+  }
+  if (state.task.running) {
+    return "a task is running: wait, or STOP it";
+  }
+  if (!state.holding.cube.empty()) {
+    return "the hand holds a cube: put it down first";
+  }
+  for (size_t k = q.next; k < q.steps.size(); ++k) {
+    if (!q.steps[k].drag) {
+      return "the QUEUE has steps left: RUN or CLEAR it first";
+    }
+  }
+  return "";
+}
+
+void queue_move(const State & state, int cube, int on, float x, float y, bool push)
+{
+  Queue & q = queue();
+  if (!q.running) {   // steps that are done, or moves left over from a failed drag
+    q.steps.clear();
+    q.next = 0;
+  }
+  if (push) {
+    QueueStep step;
+    step.kind = QueueStep::Kind::Push;
+    step.cube = cube;
+    step.x = x;
+    step.y = y;
+    step.drag = true;
+    q.steps.push_back(step);
+    queue_start(state);
+    return;
+  }
+  QueueStep pick;
+  pick.kind = QueueStep::Kind::Pick;
+  pick.cube = cube;
+  pick.drag = true;
+  QueueStep place;
+  place.kind = on >= 0 ? QueueStep::Kind::Stack : QueueStep::Kind::Place;
+  place.cube = on;
+  place.x = x;
+  place.y = y;
+  place.drag = true;
+  q.steps.push_back(pick);
+  q.steps.push_back(place);
+  queue_start(state);
+}
+
+std::vector<PendingMove> pending_moves(const std::map<int, TrackedCube> & cubes, float table_top)
+{
+  const Queue & q = queue();
+  std::vector<PendingMove> out;
+  std::map<int, PendingMove> goes_to;   // a stack on a cube that is itself still to be moved
+  for (size_t k = q.next; q.running && k < q.steps.size(); ++k) {
+    const QueueStep & s = q.steps[k];
+    const bool push = s.kind == QueueStep::Kind::Push;
+    if (!s.drag || s.kind == QueueStep::Kind::Pick || (k == 0 && !push)) {
+      continue;
+    }
+    PendingMove m{push ? s.cube : q.steps[k - 1].cube, s.x, s.y, table_top, push};
+    if (s.kind == QueueStep::Kind::Stack) {
+      const auto moved = goes_to.find(s.cube);
+      const auto c = cubes.find(s.cube);
+      if (moved != goes_to.end()) {
+        m = PendingMove{m.cube, moved->second.x, moved->second.y, moved->second.z + 0.03f, false};
+      } else if (c != cubes.end()) {
+        m = PendingMove{m.cube, c->second.position[0], c->second.position[1], c->second.position[2] + c->second.edge / 2, false};
+      } else {
+        continue;
+      }
+    }
+    goes_to[m.cube] = m;
+    out.push_back(m);
+  }
+  return out;
+}
+
+void queue_start(const State & state)
 {
   Queue & q = queue();
   if (q.running || q.steps.empty()) {
     return;
   }
+  q.stops = state.stops;
   if (q.next >= q.steps.size()) {
     q.next = 0;
   }
@@ -186,15 +275,29 @@ void run_queue(State & state, TaskRunner & tasks)
       last_result = state.task_log.front().result;
     }
   }
+  // a refused or failed move: also on the views, the QUEUE panel may be closed
+  const auto fail = [&](const std::string & why) {
+      q.running = false;
+      q.message_ok = false;
+      q.message = why;
+      if (q.next < q.steps.size() && q.steps[q.next].drag) {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.selection.message = why;
+        state.selection.message_at = now_s();
+      }
+    };
+  if (q.stops != state.stops && !running) {
+    q.awaiting = false;
+    fail("stopped at step " + std::to_string(q.next + 1));
+    return;
+  }
   if (q.awaiting) {
     if (running || finished == q.finished_at_start) {
       return;
     }
     q.awaiting = false;
     if (!last_ok) {
-      q.running = false;
-      q.message_ok = false;
-      q.message = "stopped at step " + std::to_string(q.next + 1) + " (" + q.steps[q.next].text() + "): " + last_result;
+      fail("stopped at step " + std::to_string(q.next + 1) + " (" + q.steps[q.next].text() + "): " + last_result);
       return;
     }
     ++q.next;
@@ -214,10 +317,8 @@ void run_queue(State & state, TaskRunner & tasks)
   if (start_step(q.steps[q.next], tasks)) {
     q.awaiting = true;
   } else {
-    q.running = false;
-    q.message_ok = false;
-    q.message = "step " + std::to_string(q.next + 1) + " (" + q.steps[q.next].text() +
-      ") did not start (server offline, torque off, or the tool is missing)";
+    fail("step " + std::to_string(q.next + 1) + " (" + q.steps[q.next].text() +
+      ") did not start (server offline, torque off, or the tool is missing)");
   }
 }
 
@@ -234,7 +335,7 @@ void draw_queue(State & state, TaskRunner & tasks, bool * open)
   // controls
   ImGui::BeginDisabled(q.running || q.steps.empty());
   if (ImGui::Button(q.running ? "RUNNING" : q.next > 0 && q.next < q.steps.size() ? "RESUME" : "RUN", ImVec2(90, 0))) {
-    queue_start();
+    queue_start(state);
   }
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -334,7 +435,7 @@ void draw_queue(State & state, TaskRunner & tasks, bool * open)
   // add a line
   ImGui::Separator();
   ImGui::SetNextItemWidth(-60);
-  const bool enter = ImGui::InputTextWithHint("##add", "pick 52 | place 20 -18 | stack 57 | fast 53 17 6 | knock 51 mid",
+  const bool enter = ImGui::InputTextWithHint("##add", "pick 52 | place 20 -18 | stack 57 | push 53 17 6 | knock 51 mid",
     line, sizeof(line), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
   if ((ImGui::Button("add") || enter) && line[0]) {
@@ -352,14 +453,14 @@ void draw_queue(State & state, TaskRunner & tasks, bool * open)
   if (!parse_error.empty()) {
     ImGui::TextColored(theme::AMBER, "%s", parse_error.c_str());
   }
-  // the last table click (nothing selected, or the fast target): one click adds a place there
+  // the last table click (nothing selected, or the target of PUSH / FAST): one click adds a place there
   float cx = 0, cy = 0;
   bool have = false;
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     const CubeSelection & sel = state.selection;
-    if (sel.fast_target) {
-      cx = sel.fx; cy = sel.fy; have = true;
+    if (sel.has_goal) {
+      cx = sel.goal_x; cy = sel.goal_y; have = true;
     } else if (sel.has_target) {
       cx = sel.x; cy = sel.y; have = true;
     } else if (sel.has_click) {

@@ -2,7 +2,9 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -18,17 +20,19 @@
 #include "layout.hpp"
 #include "panels.hpp"
 #include "queue.hpp"
+#include "recorder.hpp"
 #include "robot_view.hpp"
 #include "ros_link.hpp"
 #include "tasks.hpp"
 #include "theme.hpp"
+#include "virtual_mouse.hpp"
 
 namespace sd = so101_dashboard;
 
 namespace
 {
 
-constexpr float STATUS_BAR_H = 30.0f;
+constexpr float STATUS_BAR_H = 36.0f;
 
 // F12 or `kill -USR1 <pid>` saves so101_dashboard.png into the working directory.
 std::atomic<bool> screenshot_requested{false};
@@ -58,10 +62,15 @@ int main(int argc, char ** argv)
   // SO101_DASHBOARD_UNCAPPED=1 (tests): no vsync, no frame cap, to measure the frame rate
   const char * uncapped_env = std::getenv("SO101_DASHBOARD_UNCAPPED");
   const bool uncapped = uncapped_env && std::string(uncapped_env) == "1";
-  SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | (uncapped ? 0 : FLAG_VSYNC_HINT));
+  // SO101_DASHBOARD_HEADLESS=1920x1080: no window on the screen, driven by the test hook and recorded (`rec`)
+  int width = 1600, height = 960;
+  const char * headless_env = std::getenv("SO101_DASHBOARD_HEADLESS");
+  const bool headless = headless_env && std::sscanf(headless_env, "%dx%d", &width, &height) == 2;
+  SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | (headless ? FLAG_WINDOW_HIDDEN : 0) |
+    (uncapped ? 0 : FLAG_VSYNC_HINT));
   // SO101_DASHBOARD_TITLE: another window title, e.g. for a test instance next to the real one
   const char * title = std::getenv("SO101_DASHBOARD_TITLE");
-  InitWindow(1600, 960, title && *title ? title : "SO-101 // MISSION CONTROL");
+  InitWindow(width, height, title && *title ? title : "SO-101 // MISSION CONTROL");
   SetWindowMinSize(900, 600);
   SetTargetFPS(uncapped ? 0 : 60);
   SetExitKey(KEY_NULL);   // Esc must not close the window
@@ -79,6 +88,9 @@ int main(int argc, char ** argv)
   auto camera = std::make_unique<sd::CameraView>(sd::FEED_WRIST, sd::WIN_CAMERA);
   auto top_camera = std::make_unique<sd::CameraView>(sd::FEED_TOP, sd::WIN_TOP_CAMERA);
 
+  auto recorder = std::make_unique<sd::Recorder>();   // F9
+  sd::VirtualMouse mouse;
+
   using Clock = std::chrono::steady_clock;
   const auto ms_since = [](Clock::time_point t) {
       return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
@@ -87,8 +99,60 @@ int main(int argc, char ** argv)
     const auto frame_start = Clock::now();
     BeginDrawing();
     ClearBackground(sd::theme::to_raylib(sd::theme::BG));
+    {   // the test hook's input and recording commands; the 3D view runs the others
+      std::deque<std::string> commands;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        commands.swap(state.test_commands);
+      }
+      std::deque<std::string> others;
+      for (const auto & c : commands) {
+        if (c.rfind("rec ", 0) == 0) {   // rec FILE.mp4 | rec stop
+          if (c == "rec stop") {
+            recorder->stop();
+          } else {
+            recorder->start(c.substr(4));
+          }
+        } else if (!mouse.add(c)) {
+          others.push_back(c);
+        }
+      }
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.view_commands.insert(state.view_commands.end(), others.begin(), others.end());
+    }
+    mouse.update(GetTime());
+    io.MouseDrawCursor = mouse.used() || recorder->active();   // the system's cursor is not in the picture
+    ImGui::GetStyle().MouseCursorScale = recorder->active() ? 1.6f : 1.0f;
     rlImGuiBegin();
+    if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) {
+      if (recorder->active()) {
+        recorder->stop();
+      } else {
+        recorder->start();
+      }
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.selection.message = recorder->message();
+      state.selection.message_at = sd::now_s();
+    }
     layout.begin_frame(STATUS_BAR_H);
+    // STOP while a task runs, else drop the selection
+    if (IsKeyPressed(KEY_ESCAPE) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      TraceLog(LOG_INFO, "Esc");
+      bool running;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        running = state.task.running;
+        if (!running && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+          auto & sel = state.selection;
+          sel.cube = sel.stack_on = -1;
+          sel.has_goal = sel.has_target = false;
+        }
+        state.drag = sd::CubeDrag{};   // a drag under way is dropped nowhere
+      }
+      if (running) {
+        tasks.stop();
+      }
+    }
     {
       std::string focus;
       {
@@ -133,8 +197,15 @@ int main(int argc, char ** argv)
     if (bool * open = layout.open(sd::WIN_PLOTS); *open) {
       sd::draw_plots(state, open);
     }
-    sd::draw_status_bar(state, STATUS_BAR_H);
-    rlImGuiEnd();
+    sd::draw_status_bar(state, tasks, STATUS_BAR_H);
+    if (recorder->active()) {
+      recorder->begin();
+      ClearBackground(sd::theme::to_raylib(sd::theme::BG));
+      rlImGuiEnd();
+      recorder->end();
+    } else {
+      rlImGuiEnd();
+    }
     EndDrawing();
     state.perf.add_frame(ms_since(frame_start));
     std::string shot;
@@ -153,6 +224,7 @@ int main(int argc, char ** argv)
   view.reset();   // GPU resources go before the window
   camera.reset();
   top_camera.reset();
+  recorder.reset();
   ImPlot::DestroyContext();
   rlImGuiShutdown();
   CloseWindow();

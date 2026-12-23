@@ -666,6 +666,7 @@ bool TaskRunner::start_look()
 
 void TaskRunner::stop()
 {
+  ++state_.stops;
   std::lock_guard<std::mutex> lock(mutex_);
   if (goal_) {
     move_group_->async_cancel_goal(goal_);

@@ -246,9 +246,13 @@ class CubeDetector(Node):
         cubes = []
         if pose is not None:
             R_wc, t_wc = pose
+            # cubes hidden now but seen lately: they can still carry another one
+            now = stamp_s(msg.header.stamp)
+            known = {k: (tr.centre, self.edge(k)) for k, tr in self.tracker.tracks.items()
+                     if tr.centre is not None and tr.age(now) < self.memory_s}
             try:
                 cubes = cd.cube_estimates(poses, R_wc, t_wc, table_z=self.table_z if self.snap else None,
-                                          params=self.fusion)
+                                          params=self.fusion, known=known)
             except Exception as e:  # one bad frame must not take the detector down (2026-11-22)
                 self.get_logger().warn(f"cube fit failed on this frame, skipped: {type(e).__name__}: {e}",
                                        throttle_duration_sec=5.0)

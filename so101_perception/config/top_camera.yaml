@@ -1,6 +1,6 @@
 # Fixed top camera (Logitech C270): intrinsics at the published size and pose in base_link.
 # Measured, not edited by hand: run the script again after moving the camera.
-measured: '2026-12-22'
+measured: '2026-12-23'
 method: so101_perception/scripts/top_camera_held_calib.py (cube held by the arm)
 image_width: 640
 image_height: 360
@@ -8,27 +8,27 @@ camera_matrix:
   rows: 3
   cols: 3
   data:
-  - 687.0582022409882
+  - 690.9957234683376
   - 0.0
   - 320.0
   - 0.0
-  - 687.0582022409882
+  - 690.9957234683376
   - 180.0
   - 0.0
   - 0.0
   - 1.0
 distortion_model: none
 reprojection_px:
-  held_median: 1.92
-  table_median: 0.92
+  held_median: 1.64
+  table_median: 1.43
 parent_frame: base_link
 child_frame: top_camera_optical_frame
 translation:
-  x: 0.497
-  y: -0.4603
-  z: 0.5252
+  x: 0.4949
+  y: -0.4682
+  z: 0.5308
 rotation:
-  x: 0.8538
-  y: 0.280175
-  z: -0.088931
-  w: -0.429673
+  x: 0.848753
+  y: 0.2973
+  z: -0.129876
+  w: -0.417568
