@@ -2,7 +2,7 @@
 
 A local robot monitor for the SO-101: one window for watching autonomous runs and starting tasks. It is a C++ ROS 2 node drawn with [raylib](https://www.raylib.com/) and [Dear ImGui](https://github.com/ocornut/imgui), with no Qt and no browser.
 
-![so101_dashboard on the real arm](../docs/media/2026-11-22-dashboard.png)
+![Dragging a cube while the real arm picks another one](../docs/media/2026-12-23-dashboard.png)
 
 ```bash
 ros2 launch so101_moveit_config demo.launch.py use_mock_hardware:=false camera:=true rviz:=false dashboard:=true
@@ -63,6 +63,17 @@ Steps typed like the CLI, one per line: `pick 52`, `place 20 -18 [yaw]`, `stack 
 - **Warnings**, also in the status bar: *DROPPED K<n>* when the pick node reports that the held cube fell out (until the next pick); *TOP CAMERA MOVED?* when it reads the last cubes put down more than 15 mm (mean of 2-3) from where the arm put them. The tooltip of *top camera* in the CUBES section shows that offset.
 - **CALIBRATE FAST** (under *settings*): `so101_fast_pick --calibrate`, the arm's static error over 12 table points 5 cm up (~1 min); FAST adds it to its commands.
 
+## Drag and drop
+
+Press on a cube in the 3D view or on the top camera image, drag it to where it should go, let go: the arm picks it up and puts it there. Let go over another cube, and it is stacked on it.
+
+- With **Shift** held at the release the cube is pushed there over the table instead, without being gripped (`push 53 24.7 -11.7`, see PUSH above); its ghost is amber.
+- While dragging, a ghost cube shows the target: rose where the cube can go, red where it cannot (out of the place band; the reason is written at the mouse). Letting go on red, outside the view, or less than 2 cm from where the cube stands does nothing. **Esc** cancels the drag.
+- A drop adds two steps to the [queue](#queue) (`pick 53`, then `place 24.7 -11.7` or `stack 57`) and starts it. More cubes can be dragged while the arm works: they wait their turn as faint ghosts.
+- **The arm starts moving when the mouse button is released.** STOP, or Esc while a task runs, stops it and the queue with it.
+- A drag is refused, with the reason, while the torque is off, another task runs, a cube is held, or the queue has typed steps left. When a pick or place fails the queue stops; the next drag starts afresh.
+- It is the careful pick and place (`/pick_cube`, `/place_cube`), with its clutter check, not FAST.
+
 ## Pick and place a cube
 
 Start the pick node next to the stack (`ros2 launch so101_manipulation pick_place.launch.py`, see [so101_manipulation](../so101_manipulation/README.md)); *pick node ready* in the TASKS panel says both action servers are there.
@@ -76,11 +87,13 @@ Start the pick node next to the stack (`ros2 launch so101_manipulation pick_plac
 
 ## Controls
 
-- **3D view:** drag to orbit, right drag to pan, wheel to zoom, double-click to reset. A **click** (left button, less than 4 px of mouse travel) selects a cube; while a cube is held it picks the place target (table) or the stack target (another cube). *labels* and *scanlines* toggle the overlays.
+- **3D view:** drag to orbit, right drag to pan, wheel to zoom, double-click to reset. Dragging a cube moves it ([drag and drop](#drag-and-drop)). A **click** (left button, less than 4 px of mouse travel) selects a cube; while a cube is held it picks the place target (table) or the stack target (another cube). *labels* and *scanlines* toggle the overlays.
 - **F12** or `kill -USR1 <pid>` saves `so101_dashboard.png` into the working directory.
+- **F9** starts and stops a recording of the window (30 fps H.264, needs `ffmpeg`): `~/Videos/so101_dashboard_<time>.mp4`.
+- `SO101_DASHBOARD_HEADLESS=1920x1080` draws into a hidden window of that size, on the GPU, for recordings that leave the desktop alone. It still needs an X display.
 - Layout, open panels and table columns are saved in `~/.local/state/so101_dashboard/imgui.ini`.
 - `SO101_DASHBOARD_TITLE` sets another window title (a test instance next to the real one).
-- **Test hook** (mock tests only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `click_camera x y z` (the same on the top camera image), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast`, `push`, `knock [dir] [top]`, `stop`, `shot <file.png>`, `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
+- **Test hook** (it can move the arm: mock tests and scripted recordings only): with `SO101_DASHBOARD_TEST=1` the dashboard takes GUI actions as `std_msgs/String` on `/so101_dashboard/test`: `click_world x y z` (a click where that base_link point shows on screen, through the same ray picking), `click_view u v` (fractions of the view), `click_camera x y z` (the same on the top camera image), `pick`, `place`, `stack`, `yaw <deg>`, `look`, `fast`, `push`, `knock [dir] [top]`, `drag_world <cube> x y z` (that cube, dropped where this point shows on screen), `stop`, `shot <file.png>`, `rec <file.mp4>`, `rec stop`, a scripted mouse and keys that go through the normal input (`mouse x y [s]`, `mouse_down`, `mouse_up`, `mouse_wait s`, `key esc`, `shift 1`), `perf` (logs the frame rate and the mean frame and 3D view times). `SO101_DASHBOARD_UNCAPPED=1` turns vsync and the 60 fps cap off, to measure.
 
 ### Cubes in the 3D view
 
@@ -88,8 +101,8 @@ Each cube is a 30 mm box in the colour of its printed sheet (K0 pink, K1 blue, K
 
 | State | When | Drawn |
 |---|---|---|
-| **live** | `/cubes/tracked` says it was seen < 0.5 s ago (`header.stamp` = the last image it was in) | solid, label with x, y (and the height for a cube on a stack) |
-| **remembered** | in the tracker's memory but not seen for ≥ 0.5 s (also while the arm moves: the detector skips those frames) | translucent ghost, fading over the 30 s memory, *last seen N s ago* |
+| **live** | `/cubes/tracked` says it was seen < 1.5 s ago (`header.stamp` = the last image it was in) | solid, label with x, y (and the height for a cube on a stack) |
+| **remembered** | in the tracker's memory but not seen for ≥ 1.5 s (also while the arm moves: the detector skips those frames) | translucent ghost, fading over the 30 s memory, *last seen N s ago* |
 | **held** | the held cube (`/cube_pick_place/state` `held`, or the dashboard's own record) | in the jaws: the gap midpoint between the fixed jaw tip (`gripper_frame_link`) and the moving jaw tip (its mesh vertex farthest from the joint), the gap capped at its width closed on a cube, 4 mm behind the tips (the grasp puts the tips 11 mm above the cube's bottom); tilted with the gripper. Its table position is not drawn |
 | **placed** | the held cube was released during a place | where the jaws let it go (z snapped to the table or a stack level), then at the PlaceCube result's `placed_position`; faint, *placed, not seen yet*, until a detection newer than the release lies within 2 cm (then the detector's estimate takes over) or detections elsewhere persist for 4 s (moved by hand, or the place went wrong) |
 
@@ -111,10 +124,11 @@ cd ~/so101_ws && colcon build --packages-select so101_dashboard
 |---|---|
 | `src/main.cpp` | Window, docking layout, render loop; ROS spins on a background thread |
 | `src/ros_link.*` | Subscriptions and the shared `State` (mutex-guarded) |
+| `src/recorder.*`, `src/virtual_mouse.*` | F9 recording through `ffmpeg`; the test hook's mouse and keys |
 | `src/robot_view.*` | 3D view: URDF and STL loading, forward kinematics, rim-light shader, table and shadows, cube states and smoothing, click picking, reach band, place ghost, popup, test hook |
 | `src/camera_view.*` | Camera panel |
 | `src/tasks.*` | `TaskRunner`: MoveIt goals, scripts, PickCube / PlaceCube goals, LOOK, held-cube record, STOP |
-| `src/pick_place_ui.*` | PICK / PLACE / STACK buttons and checks, shared by the popup and the TASKS panel's CUBES section |
+| `src/pick_place_ui.*` | Drag and drop, PICK / PLACE / STACK buttons and checks, shared by the popup and the TASKS panel's CUBES section |
 | `src/panels.*` | Joints, plots, tasks, task log and status bar panels |
 | `src/layout.*` | Menu bar, panel visibility (F1–F6, saved), dock space and default layout |
 | `src/theme.*` | Colours, style, font |

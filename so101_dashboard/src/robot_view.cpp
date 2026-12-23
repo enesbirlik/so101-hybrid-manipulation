@@ -31,7 +31,9 @@ constexpr double GHOST_LINGER_S = 3.0;   // the plan stays this long after the t
 constexpr float RINGS_M[] = {0.10f, 0.20f, 0.30f, 0.40f};   // distance rings around the base axis
 
 // Cubes
-constexpr double LIVE_S = 0.5;            // seen within this long: drawn solid, else as a ghost
+// Seen within this long: drawn solid, else as a ghost. Long enough that the arm passing in front of the
+// camera does not make the cubes blink (0.5 s did, 2026-12-23).
+constexpr double LIVE_S = CUBE_LIVE_S;
 constexpr double SMOOTH_TAU_S = 0.05;     // pose smoothing: ~95 % of a change in 150 ms
 constexpr double FADE_TAU_S = 0.08;       // opacity smoothing
 constexpr double MEMORY_S = 30.0;         // the detector's memory_s: ghosts fade over this long
@@ -538,10 +540,10 @@ LinkPoses RobotView::forward_kinematics(const JointValues & q) const
   return poses;
 }
 
-void RobotView::handle_input(bool hovered, bool active)
+void RobotView::handle_input(bool hovered, bool active, bool orbit)
 {
   const ImGuiIO & io = ImGui::GetIO();
-  if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+  if (active && orbit && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
     yaw_ -= io.MouseDelta.x * 0.008f;
     pitch_ = Clamp(pitch_ + io.MouseDelta.y * 0.008f, -1.45f, 1.45f);
   }
@@ -1255,7 +1257,8 @@ void RobotView::draw_pick_place_3d() const
   // the reach band, per pan from the pick node's reach table, or the fixed ring without one:
   // nothing held, where a cube can be picked (the "every yaw" band clear, the "some yaw" band
   // fainter); a cube held, brighter and only where it can be put down (the place band)
-  const float a = holding_ ? 0.55f : 0.24f;
+  const bool placing = holding_ || drag_.cube >= 0;   // where a cube can go down, not where one can be picked
+  const float a = placing ? 0.55f : 0.24f;
   const ImVec4 & ok = theme::OK;
   const float z = table_top_ + 0.001f;
   const bool table = !in_reach_.rows.empty();
@@ -1268,7 +1271,7 @@ void RobotView::draw_pick_place_3d() const
     };
   rlDrawRenderBatchActive();
   rlDisableDepthMask();
-  const bool place = holding_ && has_place_band(in_reach_);
+  const bool place = placing && has_place_band(in_reach_);
   for (int pass = 0; pass < (table && !place ? 2 : 1); ++pass) {
     const bool every = pass == 1 || !table || place;
     const Reach kind = place ? Reach::Place : pass == 1 ? Reach::EveryYaw : Reach::SomeYaw;
@@ -1322,6 +1325,29 @@ void RobotView::draw_pick_place_3d() const
           Vector3{c.x, c.y, table_top_ + 0.002f}, edge);
       }
     }
+  }
+  // drag and drop: dropped cubes still to be moved (faint), and the dragged one (red where it cannot go)
+  const auto ghost = [this](int cube, float x, float y, float z, const ImVec4 & c, float alpha) {
+      constexpr float EDGE = 0.03f;
+      const Vector3 at{x, y, z + EDGE / 2};
+      const Color edge = theme::to_raylib(ImVec4(c.x, c.y, c.z, alpha));
+      rlDrawRenderBatchActive();
+      rlDisableDepthMask();
+      DrawCube(at, EDGE, EDGE, EDGE, theme::to_raylib(ImVec4(c.x, c.y, c.z, alpha * 0.35f)));
+      rlDrawRenderBatchActive();
+      rlEnableDepthMask();
+      DrawCubeWires(at, EDGE, EDGE, EDGE, edge);
+      for (const auto & vc : cubes_) {
+        if (vc.index == cube && vc.state != CubeState::Held) {
+          DrawLine3D(Vector3{vc.marker.position[0], vc.marker.position[1], vc.marker.position[2]}, at, edge);
+        }
+      }
+    };
+  for (const PendingMove & m : moves_) {
+    ghost(m.cube, m.x, m.y, m.z, m.push ? theme::AMBER : theme::ROSE, 0.5f);
+  }
+  if (drag_.cube >= 0 && drag_.has_target) {
+    ghost(drag_.cube, drag_.x, drag_.y, drag_.z, !drag_.problem.empty() ? theme::ALERT : drag_.push ? theme::AMBER : theme::ROSE, 1.0f);
   }
   // the place target: a ghost cube where the held one would go
   if (holding_ && selection_.has_target && selection_.stack_on < 0) {
@@ -1409,17 +1435,22 @@ void RobotView::draw_pick_place_3d() const
   }
 }
 
-std::string RobotView::click(State & state, Vector2 px)
+SceneHit RobotView::scene_at(Vector2 px, int skip) const
 {
   const Ray ray = GetScreenToWorldRayEx(px, camera_, target_w_, target_h_);
   std::vector<PickBox> boxes;
   for (const auto & vc : cubes_) {
-    if (vc.state != CubeState::Held) {   // in the jaws: not a target, and must not block the table
+    if (vc.state != CubeState::Held && vc.index != skip) {   // in the jaws: not a target, and must not block the table
       const CubeMarker & c = vc.marker;
       boxes.push_back(PickBox{vc.index, {c.position[0], c.position[1], c.position[2]}, c.yaw, c.edge});
     }
   }
-  return select_at(state, pick_scene(ray, boxes, table_top_));
+  return pick_scene(ray, boxes, table_top_);
+}
+
+std::string RobotView::click(State & state, Vector2 px)
+{
+  return select_at(state, scene_at(px));
 }
 
 void RobotView::draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 origin, ImVec2 size)
@@ -1489,7 +1520,7 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
   std::deque<std::string> commands;
   {
     std::lock_guard<std::mutex> lock(state.mutex);
-    commands.swap(state.test_commands);
+    commands.swap(state.view_commands);
   }
   for (const auto & line : commands) {
     std::istringstream in(line);
@@ -1501,6 +1532,16 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       in >> x >> y >> z;
       const Vector2 s = GetWorldToScreenEx(Vector3{x, y, z}, camera_, target_w_, target_h_);
       result = click(state, s);
+    } else if (cmd == "drag_world") {   // drag_world CUBE x y z: that cube, let go where this point shows up on screen
+      int cube = -1;
+      float x = 0, y = 0, z = 0;
+      in >> cube >> x >> y >> z;
+      if (drag_begin(state, cube)) {
+        drag_over(state, scene_at(GetWorldToScreenEx(Vector3{x, y, z}, camera_, target_w_, target_h_), cube));
+        result = drag_drop(state);
+      } else {
+        result = "refused";
+      }
     } else if (cmd == "click_camera") {   // a click on the TOP CAMERA image where this base_link point shows
       float x = 0, y = 0, z = 0;
       in >> x >> y >> z;
@@ -1547,7 +1588,7 @@ void RobotView::run_test_commands(State & state, TaskRunner & tasks)
       std::lock_guard<std::mutex> lock(state.mutex);
       state.focus_window = name.substr(name.find_first_not_of(' '));
     } else if (cmd == "queue_run") {
-      queue_start();
+      queue_start(state);
     } else if (cmd == "knock_preview") {   // show the KNOCK OVER sweep for 5 s
       std::lock_guard<std::mutex> lock(state.mutex);
       state.selection.knock_hover_at = now_s() + 5.0;
@@ -1688,22 +1729,29 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
   ImGui::SetNextItemAllowOverlap();
   ImGui::InvisibleButton("##view", avail, ImGuiButtonFlags_MouseButtonLeft |
     ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-  handle_input(ImGui::IsItemHovered(), ImGui::IsItemActive());
+  const auto mouse_px = [&pos] {
+      const ImVec2 m = ImGui::GetIO().MousePos;
+      return Vector2{(m.x - pos.x) * SUPERSAMPLE, (m.y - pos.y) * SUPERSAMPLE};
+    };
+  // a press on a cube drags the cube, elsewhere the view
+  const bool on_cube = dragger_.update(state, [&](int skip) {return scene_at(mouse_px(), skip);});
+  handle_input(ImGui::IsItemHovered(), ImGui::IsItemActive(), !on_cube);
   // a left click that did not drag (< 4 px of travel) selects; a drag orbits
   const bool clicked = ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
     ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < 16.0f;
   update_camera();
   if (clicked) {
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    const std::string what = click(state, Vector2{(m.x - pos.x) * SUPERSAMPLE, (m.y - pos.y) * SUPERSAMPLE});
+    const std::string what = click(state, mouse_px());
     TraceLog(LOG_INFO, "3D view click: %s", what.c_str());
     std::lock_guard<std::mutex> lock(state.mutex);
     selection_ = state.selection;
   }
   run_test_commands(state, tasks);
+  moves_ = pending_moves(in_tracked_, table_top_);
   {
     std::lock_guard<std::mutex> lock(state.mutex);
     selection_ = state.selection;
+    drag_ = state.drag;
   }
   render(poses, ghost_poses(ghost, q, task_running));
 
@@ -1737,7 +1785,7 @@ void RobotView::draw(State & state, TaskRunner & tasks, bool * open)
   draw_pick_place_popup(state, tasks, pos, avail);
   ImGui::SetCursorScreenPos(ImVec2(pos.x + 12, pos.y + avail.y - 24));
   ImGui::TextColored(theme::DIM, "%s", holding_ ? "click the table: place there   a cube: stack on it" :
-    selection_.cube >= 0 ? "click the table: move it there   Esc: deselect" : "click a cube");
+    selection_.cube >= 0 ? "click the table: move it there   Esc: deselect" : "drag a cube to move it   Shift: push it   click: more");
   const char * mouse = "drag orbit   right drag pan   wheel zoom";
   const float mouse_x = pos.x + avail.x - ImGui::CalcTextSize(mouse).x - 12;
   if (mouse_x > ImGui::GetItemRectMax().x + 24) {   // when there is room

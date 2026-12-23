@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -16,6 +17,7 @@
 
 #include "panels.hpp"
 #include "pick_place_ui.hpp"
+#include "queue.hpp"
 #include "theme.hpp"
 
 namespace
@@ -171,6 +173,7 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
   ReachTable reach;
   int held = -1;
   bool holding = false;
+  CubeDrag drag;
   std::deque<std::array<float, 3>> test_clicks;
   {
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -181,6 +184,7 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
     reach = state.reach;
     holding = !state.holding.cube.empty();
     held = cube_index(state.holding.cube);
+    drag = state.drag;
     test_clicks.swap(state.test_camera_clicks);
   }
   if (!cam.valid || !cam.pinhole || state.tf == nullptr) {
@@ -242,7 +246,7 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
   const float top = state.table_top;
 
   // where a cube can be put down, while a table click means that
-  if (holding || sel.cube >= 0) {
+  if (holding || sel.cube >= 0 || drag.cube >= 0) {
     for (const bool outer : {false, true}) {
       bool have = false;
       Vector3 prev{};
@@ -266,7 +270,7 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
       continue;
     }
     boxes.push_back(PickBox{idx, c.position, c.yaw, c.edge});
-    const bool live = now - c.seen < 0.5;
+    const bool live = now - c.seen < CUBE_LIVE_S;
     const bool selected = holding ? idx == sel.stack_on : idx == sel.cube;
     const auto m = markers.find(idx);
     const ImVec4 own = m != markers.end() ? ImVec4(m->second.rgba[0], m->second.rgba[1], m->second.rgba[2], 1.0f) : theme::TEXT;
@@ -289,13 +293,39 @@ void CameraView::top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bo
     box(Vector3{sel.goal_x, sel.goal_y, top + edge / 2}, std::atan2(sel.goal_y, sel.goal_x), edge, with_alpha(theme::ROSE, 0.9f), 2.0f);
   }
 
+  // dropped cubes still to be moved (faint), and the one being dragged
+  const auto ghost = [&](int cube, float x, float y, float z, const ImVec4 & c, float alpha) {
+      const Vector3 centre{x, y, z + edge / 2};
+      box(centre, std::atan2(y, x), edge, with_alpha(c, alpha), 2.5f);
+      ImVec2 at;
+      if (project(Vector3{x, y, z + edge + 0.012f}, at)) {
+        label(at, ("K" + std::to_string(cube)).c_str(), with_alpha(c, alpha));
+      }
+      const auto from = tracked.find(cube);
+      if (from != tracked.end() && cube != held) {
+        line(Vector3{from->second.position[0], from->second.position[1], from->second.position[2]}, centre,
+          with_alpha(c, alpha * 0.7f), 2.0f);
+      }
+    };
+  for (const PendingMove & m : pending_moves(tracked, top)) {
+    ghost(m.cube, m.x, m.y, m.z, m.push ? theme::AMBER : theme::ROSE, 0.55f);
+  }
+  if (drag.cube >= 0 && drag.has_target) {
+    ghost(drag.cube, drag.x, drag.y, drag.z, !drag.problem.empty() ? theme::ALERT : drag.push ? theme::AMBER : theme::ROSE, 1.0f);
+  }
+
   // the table point under the mouse, and the clicks: the same as in the 3D view
   const ImVec2 mouse = ImGui::GetIO().MousePos;
+  dragger_.update(state, [&](int skip) {
+      std::vector<PickBox> others;
+      std::copy_if(boxes.begin(), boxes.end(), std::back_inserter(others), [skip](const PickBox & p) {return p.index != skip;});
+      return pick_scene(ray_at(mouse), others, top);
+    });
   const SceneHit under = pick_scene(ray_at(mouse), boxes, top);
   std::string info;
   if (!sel.message.empty() && now - sel.message_at < 4.0) {
     info = sel.message;
-  } else if (hovered && under.cube < 0 && under.table) {
+  } else if (hovered && drag.cube < 0 && under.cube < 0 && under.table) {
     char text[64];
     snprintf(text, sizeof(text), "x %.1f  y %.1f cm", under.x * 100.0f, under.y * 100.0f);
     info = text;
@@ -377,7 +407,11 @@ void CameraView::draw(State & state, bool * open)
     const ImVec2 b(a.x + size.x, a.y + size.y);
     ImGui::SetCursorScreenPos(a);
     rlImGuiImageSize(&texture_, static_cast<int>(size.x), static_cast<int>(size.y));
-    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##image", size);   // takes the mouse: a drag moves a cube, not the window
+    // a click travels less than 4 px, as in the 3D view; more is a drag
+    const bool clicked = ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+      ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < 16.0f;
     if (!live) {
       dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(0, 0, 0, 0.6f)));
     }

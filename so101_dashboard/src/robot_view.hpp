@@ -11,6 +11,8 @@
 #include <raylib.h>
 #include <urdf/model.h>
 
+#include "pick_place_ui.hpp"
+#include "queue.hpp"
 #include "ros_link.hpp"
 
 namespace so101_dashboard
@@ -46,7 +48,7 @@ private:
   void load_model(const std::string & xml);
   int load_mesh(const std::string & uri);
   int primitive(const std::string & key, Mesh mesh);
-  void handle_input(bool hovered, bool active);
+  void handle_input(bool hovered, bool active, bool orbit);   // orbit: false while the left button drags a cube
   void update_camera();
   void render(const LinkPoses & poses, const LinkPoses & ghost);
   // The last plan: link poses at its goal (empty when there is none to show); fills path_.
@@ -71,6 +73,7 @@ private:
   void draw_pick_place_popup(State & state, TaskRunner & tasks, ImVec2 origin, ImVec2 size);
   // A click at `px` (render texture pixels): selects a cube or a place target. Returns what it did.
   std::string click(State & state, Vector2 px);
+  SceneHit scene_at(Vector2 px, int skip = -1) const;   // what that pixel shows, without cube `skip`
   // SO101_DASHBOARD_TEST=1: GUI actions from /so101_dashboard/test.
   void run_test_commands(State & state, TaskRunner & tasks);
   bool screen_of(Vector3 p, ImVec2 origin, ImVec2 & out) const;   // false when behind the camera
@@ -154,6 +157,9 @@ private:
   Vector2 table_centre_{0.2f, 0.0f};  // xy of the table top centre
   float popup_height_ = 120.0f;   // of the last frame
   bool popup_left_ = false;
+  CubeDragger dragger_;
+  CubeDrag drag_;                    // copied from the state each frame, for drawing
+  std::vector<PendingMove> moves_;   // dropped cubes still to be moved
   CubeSelection selection_;          // copied from the state each frame, for drawing
   int held_ = -1;                    // held cube index, -1: none
   bool holding_ = false;

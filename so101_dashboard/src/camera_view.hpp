@@ -5,6 +5,7 @@
 #include <imgui.h>
 #include <raylib.h>
 
+#include "pick_place_ui.hpp"
 #include "ros_link.hpp"
 
 namespace so101_dashboard
@@ -23,7 +24,7 @@ private:
   void upload(const CameraFrame & frame);
   // The cubes put into the image (a..b on screen, or from a at `scale`); a click selects.
   void wrist_overlay(State & state, ImVec2 a, float scale, bool clicked);
-  // Top camera: also the place target and the table; clicks work as in the 3D view.
+  // Top camera: also the place target and the table; clicks and drags work as in the 3D view.
   void top_overlay(State & state, ImVec2 a, ImVec2 b, bool clicked, bool hovered);
 
   int feed_;
@@ -31,6 +32,7 @@ private:
   Texture2D texture_{};
   uint64_t version_ = 0;
   bool crosshair_ = false;
+  CubeDragger dragger_;
 };
 
 }  // namespace so101_dashboard

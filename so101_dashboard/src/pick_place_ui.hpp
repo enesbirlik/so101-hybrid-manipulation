@@ -2,9 +2,9 @@
 // and the checks behind them. The selection itself is made by clicking in the 3D view (robot_view).
 #pragma once
 
-#include <string>
-
 #include <array>
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <raylib.h>
@@ -21,6 +21,9 @@ class TaskRunner;
 // publishes one; else this fixed ring (vertical jaws, older pick nodes).
 constexpr float REACH_MIN_M = 0.15f;
 constexpr float REACH_MAX_M = 0.29f;
+
+// A cube seen by the detector within this long is drawn as live, in the 3D view and on the camera image [s].
+constexpr double CUBE_LIVE_S = 1.5;
 
 // Which band of the reach table: where some / every cube yaw can be picked, or where a held cube
 // can be put down (vertical jaws; a table without place columns gives the some-yaw pick band).
@@ -77,6 +80,24 @@ SceneHit pick_scene(const Ray & ray, const std::vector<PickBox> & boxes, float t
 // Applies a click of the 3D view or the top camera image to the selection: selects a cube, or, while
 // a cube is held, sets the place or stack target. Returns what it did (for the log).
 std::string select_at(State & state, const SceneHit & hit);
+
+// Drag and drop: press on a cube, drag it to a table point or onto another cube, let go: the arm picks it and
+// puts it there (queue_move). One per view, updated each frame right after the view's InvisibleButton.
+// `under(skip)`: what the mouse is over, without cube `skip`. True while the mouse button belongs to a cube.
+class CubeDragger
+{
+public:
+  bool update(State & state, const std::function<SceneHit(int skip)> & under);
+
+private:
+  enum class Phase {None, Pressed, Dragging, Ended};   // Ended: refused or cancelled, until the button is up
+  Phase phase_ = Phase::None;
+  int cube_ = -1;
+};
+// Its steps, also for the test hook. begin: false when the cube cannot be moved now (the views say why).
+bool drag_begin(State & state, int cube);
+void drag_over(State & state, const SceneHit & hit);
+std::string drag_drop(State & state);   // what it did (for the log)
 
 // The actions behind the buttons (and the test hook). Each returns false when it did not start.
 bool pick_selected(State & state, TaskRunner & tasks);

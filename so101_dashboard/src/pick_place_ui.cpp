@@ -19,6 +19,15 @@ namespace so101_dashboard
 namespace
 {
 
+constexpr float DRAG_MIN_M = 0.02f;   // a cube dropped nearer than this to where it stands stays there
+
+std::string cm(float m)
+{
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%.1f", m * 100.0f);
+  return buf;
+}
+
 // A tooltip that also shows over a disabled button (why it is disabled).
 void tooltip(const char * text)
 {
@@ -276,6 +285,126 @@ std::string select_at(State & state, const SceneHit & hit)
   return "refused: " + sel.message;
 }
 
+bool drag_begin(State & state, int cube)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  std::string why = move_blocked(state);
+  if (why.empty() && cube == cube_index(state.holding.cube)) {
+    why = "K" + std::to_string(cube) + " is in the hand";
+  }
+  state.drag = CubeDrag{};
+  if (!why.empty()) {
+    state.selection.message = "K" + std::to_string(cube) + " cannot be moved now: " + why;
+    state.selection.message_at = now_s();
+    return false;
+  }
+  state.drag.cube = cube;
+  state.selection.cube = -1;   // the popup would cover the table
+  state.selection.has_goal = false;
+  state.selection.message.clear();
+  return true;
+}
+
+void drag_over(State & state, const SceneHit & hit)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  CubeDrag & d = state.drag;
+  d.has_target = hit.cube >= 0 || hit.table;
+  d.on = hit.cube;
+  d.push = ImGui::GetIO().KeyShift;
+  d.x = hit.cube >= 0 ? hit.cube_x : hit.x;
+  d.y = hit.cube >= 0 ? hit.cube_y : hit.y;
+  d.z = state.table_top;
+  d.problem.clear();
+  if (!d.has_target) {
+    return;
+  }
+  const auto below = state.tracked.find(hit.cube);
+  if (below != state.tracked.end()) {
+    d.z = below->second.position[2] + below->second.edge / 2;
+  }
+  const auto own = state.tracked.find(d.cube);
+  if (d.on < 0 && own != state.tracked.end() &&
+    std::hypot(own->second.position[0] - d.x, own->second.position[1] - d.y) < DRAG_MIN_M)
+  {
+    d.problem = "let go here: it stays";
+    return;
+  }
+  d.problem = d.push && d.on >= 0 ? "a push goes to a free place on the table" : reach_problem(state.reach, d.x, d.y, true);
+}
+
+std::string drag_drop(State & state)
+{
+  std::lock_guard<std::mutex> lock(state.mutex);
+  const CubeDrag d = state.drag;
+  state.drag = CubeDrag{};
+  if (d.cube < 0 || !d.has_target) {
+    return "drag cancelled";
+  }
+  const std::string name = "K" + std::to_string(d.cube);
+  std::string why = d.problem;
+  if (why.empty()) {
+    why = move_blocked(state);   // it may have changed since the drag began
+  }
+  if (!why.empty()) {
+    state.selection.message = name + " not moved: " + why;
+    state.selection.message_at = now_s();
+    return state.selection.message;
+  }
+  queue_move(state, d.cube, d.on, d.x, d.y, d.push);
+  return name + (d.push ? " pushed" : "") + (d.on >= 0 ? " -> on K" + std::to_string(d.on) : " -> " + cm(d.x) + ", " + cm(d.y) + " cm");
+}
+
+bool CubeDragger::update(State & state, const std::function<SceneHit(int skip)> & under)
+{
+  if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    cube_ = under(-1).cube;
+    phase_ = cube_ >= 0 ? Phase::Pressed : Phase::None;
+  }
+  if (phase_ == Phase::None) {
+    return false;
+  }
+  if (ImGui::IsItemActive()) {
+    // the same 4 px of travel that make a press a drag instead of a click
+    if (phase_ == Phase::Pressed && ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] >= 16.0f) {
+      phase_ = drag_begin(state, cube_) ? Phase::Dragging : Phase::Ended;
+    } else if (phase_ == Phase::Dragging) {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      if (state.drag.cube != cube_) {   // Esc
+        phase_ = Phase::Ended;
+      }
+    }
+    if (phase_ == Phase::Dragging) {
+      drag_over(state, ImGui::IsItemHovered() ? under(cube_) : SceneHit{});
+      CubeDrag d;
+      {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        d = state.drag;
+      }
+      if (!d.has_target) {
+        ImGui::SetTooltip("K%d: let go here to cancel", d.cube);
+      } else if (!d.problem.empty()) {
+        ImGui::SetTooltip("K%d: %s", d.cube, d.problem.c_str());
+      } else if (d.on >= 0) {
+        ImGui::SetTooltip("K%d on top of K%d", d.cube, d.on);
+      } else {
+        ImGui::SetTooltip("%s K%d to %.1f, %.1f cm%s", d.push ? "push" : "move", d.cube, d.x * 100.0f, d.y * 100.0f,
+          d.push ? "" : "   (Shift: push)");
+      }
+    }
+    return true;
+  }
+  if (phase_ == Phase::Dragging) {
+    if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {   // the window lost the mouse: not a drop
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.drag = CubeDrag{};
+    }
+    RCLCPP_INFO(rclcpp::get_logger("so101_dashboard"), "drag and drop: %s", drag_drop(state).c_str());
+  }
+  phase_ = Phase::None;
+  return true;
+}
+
 bool pick_selected(State & state, TaskRunner & tasks)
 {
   const CubeUi ui = cube_ui(state, tasks);
@@ -355,13 +484,6 @@ const char * script_blocked(const CubeUi & ui)
     return "a cube is held: place it first";
   }
   return nullptr;
-}
-
-std::string cm(float m)
-{
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%.1f", m * 100.0f);
-  return buf;
 }
 
 // PUSH and FAST: the selected cube to the clicked table point
