@@ -245,3 +245,34 @@ def test_top_camera_pinhole_wood_tags(width, tol_mm):
             assert err < tol_mm, (width, k, err, e[0].centre)
     finally:
         cd.configure(*saved)
+
+
+@pytest.mark.parametrize("name", ["tower", "hidden_base", "behind"])
+def test_top_camera_tells_a_stack_from_a_cube_behind(name):
+    """From the top camera a cube on a stack looks almost like one on the table 3 cm behind it
+    (2026-12-23: taken for that, the arm was about to stack on it there)."""
+    saved = (cd.DICTIONARY, cd.FACES_PER_CUBE, cd.N_CUBES, cd.FIRST_ID, cd.FIRST_CUBE)
+    try:
+        g = cd.load_cube_geometry(os.path.join(HERE, "..", "config", "cubes_wood_tags.yaml"))
+        K, R_wc, t_wc = _top_camera(1280)
+        away = np.array([0.22, -0.08]) - t_wc[:2]
+        away /= np.linalg.norm(away)
+        at = {"tower": [(53, 0, 0.0), (50, 1, 0.0), (55, 2, 0.0)], "hidden_base": [(53, 0, 0.0), (50, 1, 0.0)],
+              "behind": [(53, 0, 0.0), (50, 0, 0.045)]}[name]
+        rng = np.random.default_rng(2)
+        cubes = [sim.ideal_cube(k, [0.22 + away[0] * d, -0.08 + away[1] * d, 0.015 + 0.03 * n], 0.3 + 0.1 * n,
+                                edge=0.030, marker=0.020, ids=[k] * 6) for k, n, d in at]
+        img = sim.render(cubes, R_wc, t_wc, K, np.zeros(5), rng=rng, width=1280, height=720, model="pinhole")
+        det = cd.MarkerDetector().detect(img)
+        known = None
+        if name == "hidden_base":            # the hand hides the lower cube, the tracker remembers it
+            det, known = [d for d in det if d[0] != 53], {53: (cubes[0].centre, 0.030)}
+        e = {x.cube: x for x in cd.estimate_cubes(det, K, np.zeros(5), R_wc, t_wc, geometry=g, table_z=0.0,
+                                                  model="pinhole", known=known)}
+        for (k, _, _), c in zip(at, cubes):
+            if known and k in known:
+                continue
+            assert k in e, k
+            assert np.linalg.norm(e[k].centre - c.centre) < 0.006, (name, k, e[k].centre, c.centre)
+    finally:
+        cd.configure(*saved)

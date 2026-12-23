@@ -374,6 +374,9 @@ class FusionParams:
     max_reproj_px: float = 3.0      # IPPE corner error above this: the marker is not used
     min_view_cos: float = 0.2       # faces seen more grazing than this are not used
     snap_window: float = 0.02       # m; table prior only if the faces put the centre this close to it
+    stack_search_m: float = 0.08    # look for a cube below within this distance (it seems shifted, away from the camera)
+    stack_xy_m: float = 0.010       # a stacked cube's centre is this close to the one below
+    stack_rms_px: float = 0.0       # and its markers fit at least this well compared with on the table
     max_tilt_deg: float = 20.0      # a face pose more tilted than this proposes no upright yaw
     assign_deg: float = 25.0        # a face must be this close to a face of the upright cube
     huber_px: float = 1.0           # residuals beyond this count linearly (robust loss)
@@ -513,14 +516,16 @@ def _legacy_average(k, items, R_wc, t_wc):
 
 
 def cube_estimates(poses, R_wc, t_wc, max_reproj_px=None, min_view_cos=None, table_centre_z=None,
-                   snap_window=None, table_z=None, params=None, **overrides):
+                   snap_window=None, table_z=None, params=None, known=None, **overrides):
     """Marker poses in the camera frame + camera pose in the target frame (R_wc, t_wc) -> one
     CubeEstimate per cube from its visible faces (method: module docstring; tunables: FusionParams,
     given as `params` and/or keyword overrides).
 
     Table prior: `table_z` (the table surface; a resting cube's centre is half its own edge above)
     or `table_centre_z` (that centre height directly, for cubes of the nominal edge). It is used
-    when the faces put the cube within `snap_window` of it (a stacked or held cube is not).
+    when the faces put the cube less than `snap_window` above it (a stacked or held cube is not).
+    With `table_z`, a cube right on top of another one gets that height (_resolve_stacks; `known`:
+    cubes that are not in this image, {cube: (centre, edge)}).
 
     Faces are weighted by view cosine (a grazing face's corners are less precise) and by the
     marker's size in the image (up to 20 px).
@@ -553,7 +558,48 @@ def cube_estimates(poses, R_wc, t_wc, max_reproj_px=None, min_view_cos=None, tab
         g = items[0].pose.geometry
         zc = table_z + g.edge / 2 if table_z is not None else table_centre_z
         out.append(_fit_cube(k, items, R_wc, t_wc, zc, prm))
-    return out
+    return out if table_z is None else _resolve_stacks(out, by_cube, R_wc, t_wc, known or {}, prm)
+
+
+def _resolve_stacks(cubes, by_cube, R_wc, t_wc, known, prm):
+    """Cubes that stand on another one, put at that height.
+
+    From a far camera the height is known only to a cm or two, so a cube on a stack also looks like one on
+    the table a few cm behind it (2026-12-23: 3.3 cm off, and the arm was about to stack on it there). It
+    is on the stack when, at the stack's height, it stands right on top of the lower cube and its markers
+    fit no worse than on the table. `known`: {cube: (centre, edge)} of cubes not in this image."""
+    out = {e.cube: e for e in cubes}
+    base = {k: (np.asarray(c, float), float(edge)) for k, (c, edge) in known.items() if k not in out}
+    base.update({k: (e.centre, by_cube[k][0].pose.geometry.edge) for k, e in out.items() if e.confidence > 0.0})
+    for _ in range(3):                     # one level per round: a tower settles from the bottom up
+        changed = False
+        for k, e in out.items():
+            if e.up_axis_tilt > 0:         # tipped over or held
+                continue
+            edge, best = by_cube[k][0].pose.geometry.edge, None
+            for j, (c, je) in base.items():
+                if j == k or np.linalg.norm(e.centre[:2] - c[:2]) > prm.stack_search_m:
+                    continue
+                z = c[2] + (je + edge) / 2
+                if abs(z - e.centre[2]) < 1e-4:
+                    continue
+                # where the line of sight through the cube passes at that height: cheap, before the fit
+                ray = e.centre - t_wc
+                at = t_wc + ray * (z - t_wc[2]) / ray[2]
+                if np.linalg.norm(at[:2] - c[:2]) > 1.5 * prm.stack_xy_m:
+                    continue
+                up = _fit_cube(k, by_cube[k], R_wc, t_wc, z, prm)
+                if up.on_table and np.linalg.norm(up.centre[:2] - c[:2]) < prm.stack_xy_m \
+                        and up.reproj_px <= e.reproj_px + (prm.stack_rms_px if e.on_table else 1.0) \
+                        and z > e.centre[2] - prm.snap_window \
+                        and (best is None or up.reproj_px < best.reproj_px):
+                    best = up
+            if best is not None:
+                out[k], changed = best, True
+                base[k] = (best.centre, edge)
+        if not changed:
+            break
+    return [out[k] for k in sorted(out)]
 
 
 def _fit_cube(k, items, R_wc, t_wc, zc, prm):
@@ -569,7 +615,8 @@ def _fit_cube(k, items, R_wc, t_wc, zc, prm):
             if not faces:
                 continue
             free = _initial_centre(faces, yaw0, None, t_wc)
-            z = zc if zc is not None and abs(free[2] - zc) < prm.snap_window else None
+            # one-sided: a cube cannot be below the table, however poorly one far face puts it there
+            z = zc if zc is not None and free[2] - zc < prm.snap_window else None
             c0 = _initial_centre(faces, yaw0, z, t_wc)
             p0 = [c0[0], c0[1], yaw0] + ([] if z is not None else [c0[2]])
             p, r, _ = fit.solve(p0, faces, z, iterations=4)
