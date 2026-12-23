@@ -49,8 +49,10 @@ Hypotheses, metrics, and the planned experiment protocol: [docs/research/experim
 
 [`so101_dashboard`](so101_dashboard/) runs the arm through MoveIt tasks and shows it live: the URDF posed from `/joint_states`, the camera field of view and the ArUco cubes the detector found, labelled with their position in `base_link`.
 
+Drag a cube on the screen and the arm moves the real one; drop it on another cube and the arm stacks it ([how it works](so101_dashboard/README.md#drag-and-drop)).
+
 <p align="center">
-  <img src="docs/media/2026-11-22-dashboard-3d-tasks.gif" alt="Dashboard 3D view while the real arm runs UNFOLD, ZERO and REST" width="600">
+  <img src="docs/media/2026-12-23-dashboard-drag-stack.gif" alt="Two cubes dragged onto a third in the 3D view; the real arm builds the tower" width="800">
 </p>
 
 ![Dragging a cube in the dashboard while the arm picks another one: 3D view, top camera, tasks, queue, telemetry](docs/media/2026-12-23-dashboard.png)
