@@ -15,7 +15,9 @@
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -29,6 +31,11 @@ namespace fs = std::filesystem;
 
 namespace
 {
+
+// rclcpp's own handler shuts the context down at once, which races with the cancel that has to stop the arm.
+std::atomic<bool> g_interrupted{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+void on_signal(int) {g_interrupted = true;}
 
 struct Options
 {
@@ -95,7 +102,9 @@ std::string stamp()
 
 int main(int argc, char ** argv)
 {
-  rclcpp::init(argc, argv);
+  rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  std::signal(SIGINT, on_signal);
+  std::signal(SIGTERM, on_signal);
   const auto args = rclcpp::remove_ros_arguments(argc, argv);
   Options opt;
   try {
@@ -144,7 +153,7 @@ int main(int argc, char ** argv)
     std::chrono::duration<double>(1.0 / opt.hz));
   auto status = BT::NodeStatus::RUNNING;
   const auto t0 = node->now();
-  while (rclcpp::ok() && (status == BT::NodeStatus::RUNNING || status == BT::NodeStatus::IDLE)) {
+  while (!g_interrupted && rclcpp::ok() && (status == BT::NodeStatus::RUNNING || status == BT::NodeStatus::IDLE)) {
     status = tree.tickOnce();
     exec.spin_some();
     if (status == BT::NodeStatus::RUNNING) {
@@ -152,10 +161,11 @@ int main(int argc, char ** argv)
     }
   }
   if (status == BT::NodeStatus::RUNNING) {
-    // Ctrl-C: halt the tree, which cancels running goals, and let the cancel requests go out.
+    // Ctrl-C: halt the tree, which cancels running goals. Spin on: a goal the server has not answered yet is
+    // canceled when it is accepted, and the server's answers show that the cancel arrived.
     RCLCPP_WARN(node->get_logger(), "interrupted, halting the tree");
     tree.haltTree();
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (std::chrono::steady_clock::now() < end) {
       exec.spin_some();
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
