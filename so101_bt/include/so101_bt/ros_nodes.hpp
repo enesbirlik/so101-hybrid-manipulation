@@ -10,6 +10,7 @@
 #include <behaviortree_cpp/bt_factory.h>
 
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,7 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <so101_manipulation_interfaces/action/pick_cube.hpp>
 #include <so101_manipulation_interfaces/action/place_cube.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
 namespace so101_bt
@@ -25,7 +27,8 @@ namespace so101_bt
 
 // Base for a leaf that runs one ROS 2 action goal. Subclasses fill the goal from the input ports
 // and turn the result into SUCCESS or FAILURE. Halting the node (a parent gave up on it, or a
-// timeout) cancels the goal on the server.
+// timeout) cancels the goal on the server. Every tick with a running goal publishes the goal's id on
+// /goal_heartbeat, so that a server can tell when its client has died (so101_manipulation/sort_node.py does).
 template <class ActionT>
 class RosActionNode : public BT::StatefulActionNode
 {
@@ -39,6 +42,7 @@ public:
   : BT::StatefulActionNode(name, config), node_(std::move(node)), action_name_(action_name)
   {
     client_ = rclcpp_action::create_client<ActionT>(node_, action_name_);
+    heartbeat_ = node_->create_publisher<std_msgs::msg::String>("/goal_heartbeat", 10);
   }
 
   // Ports every action leaf has; subclasses add theirs with providedBasicPorts().
@@ -74,6 +78,9 @@ protected:
     opts.goal_response_callback = [this](typename GoalHandle::SharedPtr handle) {
         if (handle) {
           handle_ = handle;
+          if (halted_) {
+            client_->async_cancel_goal(handle);   // halted before the server had answered
+          }
         } else {
           rejected_ = true;
         }
@@ -105,6 +112,15 @@ protected:
       cancel();
       return BT::NodeStatus::FAILURE;
     }
+    if (handle_) {
+      std_msgs::msg::String beat;
+      for (const auto byte : handle_->get_goal_id()) {
+        char hex[3];
+        std::snprintf(hex, sizeof(hex), "%02x", static_cast<unsigned>(byte));
+        beat.data += hex;
+      }
+      heartbeat_->publish(beat);
+    }
     return BT::NodeStatus::RUNNING;
   }
 
@@ -120,22 +136,32 @@ private:
     handle_.reset();
     result_.reset();
     rejected_ = false;
+    halted_ = false;
     code_ = rclcpp_action::ResultCode::UNKNOWN;
   }
 
   void cancel()
   {
-    if (handle_ && !result_) {
+    halted_ = true;
+    if (result_ || rejected_) {
+      return;
+    }
+    if (handle_) {
       client_->async_cancel_goal(handle_);
+    } else {
+      // No answer yet, or it was lost: the goal may be running all the same. These servers run one goal at a time.
+      client_->async_cancel_all_goals();
     }
   }
 
   rclcpp::Node::SharedPtr node_;
   std::string action_name_;
   typename rclcpp_action::Client<ActionT>::SharedPtr client_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr heartbeat_;
   typename GoalHandle::SharedPtr handle_;
   std::optional<std::shared_ptr<Result>> result_;
   bool rejected_ = false;
+  bool halted_ = false;
   rclcpp_action::ResultCode code_ = rclcpp_action::ResultCode::UNKNOWN;
   rclcpp::Time deadline_;
 };

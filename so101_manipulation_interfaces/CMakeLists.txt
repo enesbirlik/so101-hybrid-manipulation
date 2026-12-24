@@ -8,6 +8,9 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "action/PickCube.action"
   "action/PlaceCube.action"
+  "action/LookTable.action"
+  "action/PickObject.action"
+  "action/PlaceObject.action"
   DEPENDENCIES geometry_msgs
 )
 

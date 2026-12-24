@@ -1,0 +1,21 @@
+# Sorting: move clear of the table with MoveIt, look, and say what to pick next.
+# Phases (feedback.phase): setup, clear, transit, look.
+
+# Goal
+---
+# Result
+bool success
+string message
+bool table_clear          # nothing left to sort (what was given up is counted in `skipped`)
+string object_id          # next object, empty when the table is clear
+string class_id           # what it is taken for: "cube" or "sock"
+int32 attempt             # 1 = first try on this object
+bool holding              # something is still in the jaws: place it before the next pick
+int32 remaining           # objects still to sort
+int32 sorted              # objects lying in their own zone
+int32 skipped             # objects given up on
+---
+# Feedback
+string phase
+string detail
+float32 gripper_deg

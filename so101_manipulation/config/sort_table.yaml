@@ -1,0 +1,10 @@
+# Sorting: what to adapt to the table. Every parameter with its default and meaning is in PARAMS (sort_node.py);
+# the ones marked TBM there are guesses until the real arm has measured them.
+table_sort:
+  ros__parameters:
+    cube_zone_cm: [17.0, -14.0]       # base_link
+    sock_zone_cm: [9.0, 21.5]         # at (10, 25) the arm gets only 5 cm up: too low to arm the contact watch
+    object_offset_mm: [0.0, 0.0]      # the camera turned ~0.3 deg since its calibration: 3-7 mm may be needed here
+    allow_tilt: false                 # first real runs: straight down only (the contact watch was tuned for that)
+    intruder_stop: true               # stop while /table_objects/intruder says that somebody is at the table
+    hold_lead_deg: 1.5                # grip while carrying; raise it (<= 3.5) when socks fall out on the way

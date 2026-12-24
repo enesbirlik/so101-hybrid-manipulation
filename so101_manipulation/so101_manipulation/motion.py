@@ -66,8 +66,17 @@ def clamp_arm(q, roll_limit=math.pi / 2):
     return out
 
 
+def cancel_late(fut):
+    gh = fut.result() if fut.exception() is None else None
+    if gh is not None and gh.accepted:
+        gh.cancel_goal_async()
+
+
 class Motion:
-    def __init__(self, node, callback_group, min_move_s=0.8, roll_limit=math.pi / 2, settle_s=0.3):
+    def __init__(self, node, callback_group, min_move_s=0.8, roll_limit=math.pi / 2, settle_s=0.3, stale_s=None):
+        """stale_s: joint or controller states older than this [s] stop a motion and keep one from starting
+        (None: not checked)."""
+        self.stale_s, self.accept_s = stale_s, 5.0
         self.node = node
         self.min_move_s, self.roll_limit, self.settle_s = min_move_s, roll_limit, settle_s
         self.lock = threading.Lock()
@@ -172,6 +181,26 @@ class Motion:
             raise MotionError("no /arm_controller/controller_state")
         return sum(math.degrees(s.ref[joint] - s.fb[joint]) for s in got) / len(got)
 
+    def stale(self) -> str:
+        """Why the arm's state cannot be trusted now, or ''."""
+        if self.stale_s is None:
+            return ""
+        now = time.monotonic()
+        with self.lock:
+            ages = {"/joint_states": now - self.js_t}
+            ages.update({f"/{c}_controller/controller_state": now - (q[-1].t if q else -math.inf) for c, q in self.samples.items()})
+        old = {k: v for k, v in ages.items() if v > self.stale_s}
+        return ", ".join(f"{k} is {v:.1f} s old" if math.isfinite(v) else f"no {k}" for k, v in old.items())
+
+    def need_fresh(self, patience_s=0.5):
+        """Before a motion: raise unless fresh states come in within patience_s."""
+        end = time.monotonic() + patience_s
+        while self.stale():
+            if time.monotonic() > end:
+                raise MotionError(f"not moving: {self.stale()}")
+            self.check_cancel()
+            time.sleep(0.01)
+
     # --- goals ----------------------------------------------------------------------------
 
     def check_cancel(self):
@@ -227,7 +256,12 @@ class Motion:
         if not client.wait_for_server(timeout_sec=5.0):
             raise MotionError(f"{ctrl} controller action server not available")
         fut = client.send_goal_async(g)
-        self.wait(fut, 5.0)
+        try:
+            self.wait(fut, self.accept_s)
+        except MotionError:
+            # nobody waits for this goal any more: if the controller accepts it late, it must not run
+            fut.add_done_callback(cancel_late)
+            raise
         gh = fut.result()
         if gh is None or not gh.accepted:
             raise MotionError(f"{ctrl} goal rejected")
@@ -271,6 +305,9 @@ class Motion:
         end = time.monotonic() + timeout
         while not fut.done():
             self.check_cancel()
+            if self.stale():
+                self.stop_all()
+                raise MotionError(f"stopped: {self.stale()}")
             if time.monotonic() > end:
                 return False
             time.sleep(0.01)
@@ -280,17 +317,18 @@ class Motion:
         return fut.result().result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
 
     def run(self, ctrl, points, speed=None, times=None, monitor=None, settle=True, bias=None,
-            through=False) -> MotionResult:
+            through=False, velocities=None) -> MotionResult:
         """Send and wait; `monitor(samples)` -> True stops the motion (goal canceled: the controller
         holds where the joints are). Raises Canceled when the action goal is canceled. `bias` (arm
-        only, from trim_arm) is added to every point."""
+        only, from trim_arm) is added to every point. `velocities`: as in send_async (a planned path)."""
         self.check_cancel()
+        self.need_fresh()
         if bias is not None and ctrl == "arm":
             points = [clamp_arm(np.asarray(p, float) + bias, self.roll_limit) for p in points]
         if times is None:
             times = self.timed(ctrl, points, speed)
         t0 = time.monotonic()
-        gh = self.send_async(ctrl, points, times, through=through)
+        gh = self.send_async(ctrl, points, times, through=through, velocities=velocities)
         res_fut = gh.get_result_async()
         last = t0
         deadline = t0 + times[-1] + 10.0
@@ -298,7 +336,7 @@ class Motion:
             if self.cancel_check():
                 self.stop_all()
                 raise Canceled()
-            why = self.abort_check() if ctrl == "arm" else ""
+            why = (self.abort_check() if ctrl == "arm" else "") or self.stale()
             if why:
                 self.stop_all()
                 raise MotionError(why)
@@ -335,7 +373,7 @@ class Motion:
         answers are awaited, so a second active goal (the gripper opening during a transit) does
         not delay the arm's stop."""
         futs = []
-        for c in sorted(self.active, key=lambda c: c != "arm"):
+        for c in sorted(list(self.active), key=lambda c: c != "arm"):
             gh = self.active.pop(c, None)
             if gh is not None:
                 futs.append(gh.cancel_goal_async())

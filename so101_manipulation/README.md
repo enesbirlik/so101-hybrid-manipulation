@@ -191,6 +191,57 @@ A 30 mm paper cube was crushed by a position-controlled close far below its widt
 
 Mock hardware has no contact and no deadband: without `sim_contact_deg` a pick ends cleanly "not held" (jaws at the floor = empty); with it, the measured angle is replaced by max(actual, `sim_contact_deg`).
 
+## Feeling what was gripped (`feel.py`, `feel_close.py`)
+
+Empty jaws, a rigid 30 mm cube or a soft sock, told apart by the closing curve (command, measured angle, load, current). The signal is `measured − commanded` above its free-closing baseline. `follow` = jaw travel / command travel between the first touch and the firm grip: near 0 for a wall, near 1 for nothing.
+
+| Label | Curve |
+|---|---|
+| `empty` | no rise down to the end of the close (−7°, gap ~3.5 mm) |
+| `cube` | hard stop (`follow` ≤ 0.42) at 10.5–14.2°, or up to 22° across an edge with less confidence |
+| `sock` | gradual rise (`follow` ≥ 0.55) at any angle, a weak rise only at the end, or a hard stop too narrow for a cube |
+| `unsure` | anything between, something felt that is gone again, or data that cannot be trusted |
+
+- **A very thin sock can feel empty.** The camera has to decide there.
+- **A frozen reading looks like a wall:** a failed bus read repeats the last state while the command goes on. A rise that the load does not confirm is `unsure`.
+- **Measured** (4 real closes, 2026-11-22): free-closing lag 0.43 ± 0.09°, load slope 4.5 %/°, `follow` 0.65 for a *paper* cube, which therefore reads as soft. **Guessed until there are recordings:** everything about socks, the `follow` of a wooden cube (0.2–0.3 estimated), the firm-grip level (2.0° ≈ 11 % load). The confidence is a margin, not a probability.
+
+`FeelClose` does the close: torque limit lowered and read back, 6°/s in 2° stages, stopped at the firm grip, at 3.5° of lead, on lost telemetry or when another node changes the torque limit. The torque comes back only after the command is shown to be near the jaws again, also after an error or Ctrl-C; otherwise it stays low and says so. A goal restart puts the command at the measured angle for one cycle; `GripFeel` skips it.
+
+Collect and compare (real arm, `--go` moves the gripper; without it only the plan is printed):
+
+```bash
+so101_feel_collect --go      # asks what is between the jaws, closes 5 times, ~/so101_data/feel/<session>/close_NNN.npz
+so101_feel_train             # feature table, confusion tables, thresholds against a small softmax regression
+```
+
+The trained classifier is used by `so101_feel_collect` (`feel_train.load_model()`) only if it scores higher than the thresholds on objects it has not seen and is not wrong more often (at least 8 closes in 2 groups per label).
+
+## Sorting the table (`sort_node.py`)
+
+Node `table_sort`: takes what `/table_objects` lists one by one, feels it while closing, and puts cubes and socks into their zones. Misses are retried with another grasp, drops go back in the queue, and every object gets a bounded number of tries. The order of the steps is `so101_bt/trees/sort_table.xml`.
+
+```bash
+# simulated servos and a FAKE table (a miss, a drop, a wrong class, one that never holds): on a domain of its own
+ROS_DOMAIN_ID=53 ros2 launch so101_bt sort_table.launch.py run:=true
+# REAL ARM, on the default domain. Dry unless dry:=false is given: every motion 4 cm higher, jaws stay open
+ROS_DOMAIN_ID=0 ros2 launch so101_bt sort_table.launch.py mock:=false
+# on the domain of the run:
+so101_sort stop | state | summary [FILE] | list                # stop works in every phase; runs are in ~/so101_data/touch_sort/runs/*.jsonl
+```
+
+- **Ways:** MoveIt plans to joint goals between places (Pilz PTP; when that would collide the shortest of a few RRTConnect plans); the last centimetres are the straight lines of `grasp.py`. MoveIt only plans: the trajectories run through `Motion`, so cancel and drop watch act on them.
+- **Which arm:** nothing moves when the arm on the ROS domain (`/robot_description`) is not the one the launch was started for, or while the pick node is busy. `/arm_owner` (latched) says while a run owns the arm; the pick node, `so101_push`, `so101_touch` and `so101_fast_pick` then refuse to move (`arm_owner.py`; `so101_topple`, `so101_feel_collect` and the dashboard do not ask).
+- **Down:** 20 mm/s all the way with the contact watch of `touch.py`, which needs 18 mm to arm; so every descent starts at least 7.7 cm up. At the hover the camera must say that the object still lies there (when the hand hides it: it did a few seconds ago, and nobody was at the table since). No descent is commanded lower than `sock_press_mm` under the table, the servo correction included.
+- **Stops by itself:** states older than 0.3 s, no `/goal_heartbeat` with the goal's id for 1 s (its client has died; `so101_bt`'s leaves send it, `ros2 action send_goal` does not, so its goals end after 1 s), the pick node starting to move.
+- **Somebody at the table:** `/table_objects/intruder` true, or not heard for 1 s, stops the arm where it is in any phase; what is held stays held, the torque limit stays as it is, and the attempt does not count. The next look waits until the table has been clear for 2 s (at most 10 minutes) and the run goes on by itself. Every stop is an `intruder_stop` line in the log with its phase, `so101_sort summary` counts them, and after 20 in one run the look asks for help. `intruder_stop: false` in `config/sort_table.yaml` turns it off (said as an error at every start). A convenience, not a safety device.
+- **Socks:** jaws at 55°, down until the table is felt or the command is `sock_press_mm` under it, 1.5 mm up, then `FeelClose`. Without a contact the hand stays where it is. By the model both jaw tips then reach under the top of a fabric 2 mm thick lying flat, in a strip 8 mm wide (jaws upright; leaning more than 10° the moving jaw passes over it).
+- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must lie still in three new images (no two more than 1 cm apart) to be picked, a clear table needs a new image, and "it left its place" needs an image taken after the hand was away.
+- **Held:** at the floor of the close the averaged resting angle decides alone (empty jaws draw as much current there as a loose grip); above it angle or current. The torque limit stays low from the hover to the release.
+- **Camera against fingers:** the fingers decide from confidence `feel_trust` on; the log keeps both.
+- Parameters with their defaults: `PARAMS` in `sort_node.py`; `(TBM)` marks guesses that the real arm has to confirm.
+- `test/smoke_sort.py` stops a running mock stack in every phase and checks that nothing moves afterwards.
+
 ## Motion and safety
 
 - **Direct joint trajectories, not MoveIt, for every move.** MoveIt knows neither the table height nor the cubes, Pilz cannot plan the gripper, and the grasp needs constraints pick_ik does not express (gap midpoint, closing direction, roll limit). Straight joint-space moves timed from the largest joint change were reliable on this arm (2026-11-21), and direct goals make the contact stops (cancel → the controller holds) and the gripper preemption simple.
@@ -222,6 +273,8 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 - `test/test_refine_replay.py`: the real detector on the real rest-pose frames (`~/so101_data/cubes/20261122`, skipped without them), the far view, then a close-up moved by 0-15 mm, through the detector's filter and the adapter: the close-up follows the close view within 1 mm in < 0.5 s; the old adapter's fallback kept the far position for 5-9 mm.
 - `test/test_clutter.py`: the jaw meshes against a neighbour 4.7 cm away on each side, the closing direction that turns away from it, the smaller opening, the refusal message, the real K2/K4 positions from those frames (4.9 cm apart), the place check (placed cube, release opening).
 
+- `test/test_feel.py`: closing curves of synthetic objects (`feel_synth.py`, with the measured noise) and, where present, the real recordings; `test/fake_object.py` puts such an object between the simulated servos' jaws for `so101_feel_collect --go --yes`.
+
 `test/smoke_mock.py` starts its own FAKE cube publisher(s) (one per cube; `fake_cube_publisher`: `/cubes/detections` and `/cubes/tracked`, frames ignored (not published) while the arm moves, optional field-of-view cone, `fov_check` through the fisheye model, far-view bias) and node per scenario, and refuses to run on domain 0 or on real hardware.
 
 ## Files
@@ -235,6 +288,12 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/timing.py` | per-phase timer |
 | `so101_manipulation/push.py` | `so101_push`: slide a cube to a point without gripping it |
 | `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
+| `so101_manipulation/feel.py`, `feel_close.py` | what the jaws closed on, and the close that finds out (above) |
+| `so101_manipulation/feel_collect.py`, `feel_train.py` | `so101_feel_collect`, `so101_feel_train`: labelled closes, thresholds vs trained classifier |
+| `so101_manipulation/sort_node.py`, `sort_skills.py`, `sort_book.py`, `sort_log.py`, `sort_cli.py` | `table_sort`: actions, motions and feeling, decisions (no ROS), run log, `so101_sort` |
+| `so101_manipulation/arm_owner.py` | does another node own the arm (`/arm_owner`)? |
+| `so101_manipulation/moveit_client.py` | plans from move_group: planning scene, PTP, shortest RRTConnect |
+| `so101_manipulation/fake_sort_world.py` | FAKE table for the mock runs of the sorting task |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |
 | `so101_manipulation/kinematics.py` | FK from the URDF + `so101_kinematics.yaml`, mesh hulls, table clearance (no ROS) |

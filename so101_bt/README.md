@@ -9,6 +9,7 @@ pipeline to a learned policy ([experiment plan](../docs/research/experiment-plan
 | Tree | Condition | State |
 |---|---|---|
 | `trees/pick_place_classic.xml` | C, classical only | runs end to end in the MuJoCo sim |
+| `trees/sort_table.xml` | cubes to one zone, socks to another, by camera and touch | runs end to end on the simulated servos with a fake table |
 | learned-only tree (ACT / SmolVLA leaf) | L | planned |
 | hybrid tree with a handover trigger | H | planned |
 
@@ -22,6 +23,10 @@ Each leaf wraps one ROS 2 interface of `so101_manipulation` and never blocks: it
 | `Overview` | service `/cube_pick_place/overview` | in `prefer`, `timeout_s`; out `cube_id`, `cube_count`, `cubes_json` |
 | `PickCube` | action `/pick_cube` | in `cube_id`, `timeout_s`; out `failed_phase`, `message` |
 | `PlaceCube` | action `/place_cube` | in `x_cm`, `y_cm` or `on_cube_id`, `timeout_s`; out `failed_phase`, `message` |
+| `LookTable` | action `/table_sort/look` | out `object_id`, `table_clear`, `holding`, `message` |
+| `PickObject` | action `/table_sort/pick` | in `object_id`; out `outcome`, `message` |
+| `PlaceObject` | action `/table_sort/place` | in `zone` (empty: by what it is); out `outcome`, `message` |
+| `CallTrigger` | any `std_srvs/Trigger` | in `service`, `timeout_s`; out `message` |
 
 `RosActionNode<ActionT>` in `include/so101_bt/ros_nodes.hpp` is the base for action leaves: a new
 action needs `setGoal()` and `onResult()` only.
@@ -42,7 +47,7 @@ install/so101_bt/lib/so101_bt/so101_bt_run -set place_x_cm=18 -set place_y_cm=12
   (`-groot-port 0` turns it off).
 - A cube that falls out on the way is looked for and picked again (once); any other failed place is tried again
   with the cube still in hand. Real arm, 2026-12-22, jaws opened on purpose during the carry: SUCCESS after 39 s.
-- Ctrl-C halts the tree, which cancels the running goal.
+- Ctrl-C, SIGTERM or a closed terminal (SIGHUP) halts the tree, which cancels the running goal. While a goal runs its leaf publishes the goal's id on `/goal_heartbeat` at every tick; `table_sort` cancels a goal whose heartbeat stops, e.g. because the runner was killed.
 
 In the sim (`ROS_DOMAIN_ID=42`, mock hardware with `sim_servo:=true`, `so101_sim` world, detector,
 `pick_place.launch.py`) the classical tree succeeded twice in a row, 24.7 s and 25.8 s per pick and place.

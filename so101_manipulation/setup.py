@@ -32,7 +32,12 @@ setup(
             "so101_topple = so101_manipulation.topple:main",
             "so101_touch = so101_manipulation.touch:main",
             "so101_push = so101_manipulation.push:main",
+            "so101_feel_collect = so101_manipulation.feel_collect:main",
+            "so101_feel_train = so101_manipulation.feel_train:main",
             "so101_bench = so101_manipulation.bench:main",
+            "table_sort = so101_manipulation.sort_node:main",
+            "fake_sort_world = so101_manipulation.fake_sort_world:main",
+            "so101_sort = so101_manipulation.sort_cli:main",
         ],
     },
 )
