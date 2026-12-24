@@ -7,6 +7,10 @@
 Only successful episodes are written (--all keeps failed ones too). Joint values are stored in degrees,
 in the order of session.json "joints". Cameras come from session.json, so a session recorded with a top
 camera gets an observation.images.top feature with no change here.
+
+Recovery sessions (collect_recovery.py) can stand next to normal ones on the command line. Of their episodes only the
+part from the takeover on is written: before it the policy drove, into the trouble. meta/recovery.json lists for every
+such episode of the dataset where it came from, at which raw frame the takeover began and why.
 """
 
 import argparse
@@ -25,6 +29,7 @@ def main():
     ap.add_argument("--out", required=True, help="dataset root folder (replaced if it exists and --force)")
     ap.add_argument("--repo-id", default="local/so101_cube")
     ap.add_argument("--all", action="store_true", help="also write failed episodes")
+    ap.add_argument("--min-frames", type=int, default=30, help="shorter recoveries are left out (ACT chunk: 30)")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
 
@@ -53,6 +58,7 @@ def main():
     ds = LeRobotDataset.create(repo_id=a.repo_id, fps=fps, features=features, root=out, robot_type="so101",
                                use_videos=True)
     kept = skipped = 0
+    recovery = []
     for s in sessions:
         for ep in sorted(glob.glob(os.path.join(s, "ep_*"))):
             meta_p = os.path.join(ep, "meta.json")
@@ -65,10 +71,19 @@ def main():
             fr = np.load(os.path.join(ep, "frames.npz"))
             state, action = np.degrees(fr["state"]), np.degrees(fr["action"])
             if not (np.isfinite(state).all() and np.isfinite(action).all()):
-                print(f"{ep}: NaN joint values, skipped")
+                print(f"{ep}: NaN joint values, skipped"
+          + (f", {len(recovery)} of them recoveries" if recovery else ""))
                 skipped += 1
                 continue
-            for k in range(len(state)):
+            first = 0
+            if "takeover" in meta:
+                first = meta.get("takeover_frame")
+                if first is None or len(state) - first < a.min_frames:
+                    skipped += 1
+                    continue
+                recovery.append(dict(episode_index=kept, raw=os.path.relpath(ep, os.path.dirname(s)),
+                                     takeover_frame=first, **{k: meta["takeover"][k] for k in ("reason", "t", "holding")}))
+            for k in range(first, len(state)):
                 frame = {"observation.state": state[k].astype(np.float32),
                          "action": action[k].astype(np.float32),
                          "task": meta.get("task", cfg["task"])}
@@ -78,10 +93,14 @@ def main():
                 ds.add_frame(frame)
             ds.save_episode()
             kept += 1
-            print(f"{os.path.basename(ep)}: {len(state)} frames")
+            print(f"{os.path.basename(ep)}: {len(state) - first} frames")
     if hasattr(ds, "finalize"):
         ds.finalize()
-    print(f"dataset {out}: {kept} episodes written, {skipped} skipped")
+    if recovery:
+        with open(os.path.join(out, "meta", "recovery.json"), "w") as f:
+            json.dump(recovery, f, indent=1)
+    print(f"dataset {out}: {kept} episodes written, {skipped} skipped"
+          + (f", {len(recovery)} of them recoveries" if recovery else ""))
 
 
 if __name__ == "__main__":

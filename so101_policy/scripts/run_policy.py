@@ -149,7 +149,9 @@ class Runner:
                 positions=[float(target[i]) for i in idx], time_from_start=dur)]))
 
     def episode(self, seconds, dry_run=False, log=None, on_tick=None, verbose=True):
-        """Run the policy for `seconds` from a fresh queue. on_tick(t, q) is called every tick.
+        """Run the policy for `seconds` from a fresh queue. on_tick(t, q, target) is called every tick with the
+        measured joints and the targets just sent [rad]; a true answer ends the episode there and leaves the last
+        command standing (a takeover goes on from it, a held cube stays held).
         Returns counts and inference times (chunk = ticks that ran the network)."""
         from lerobot.common.control_utils import predict_action
         a = self.a
@@ -162,9 +164,9 @@ class Runner:
         logf = open(os.path.expanduser(log), "a") if log else None
         self.policy.reset()
         n_act, clipped, t_all, t_chunk, late = 0, 0, [], [], 0
-        start = time.monotonic()
+        start, handed_over, stale = time.monotonic(), False, {}
         try:
-            while time.monotonic() - start < seconds:
+            while time.monotonic() - start < seconds and not handed_over:
                 tick = time.monotonic()
                 with self.lock:
                     q = self.latest["q"].copy()
@@ -193,7 +195,7 @@ class Runner:
                 if not dry_run:
                     self.send(target, max(period * 1.5, 0.1))
                 if on_tick:
-                    on_tick(tick - start, q)
+                    handed_over = bool(on_tick(tick - start, q, target))
                 if logf:
                     logf.write(json.dumps({"t": round(tick - start, 3), "q": q.round(4).tolist(),
                                            "action": act.round(4).tolist(), "refill": refill,
@@ -209,12 +211,13 @@ class Runner:
         except KeyboardInterrupt:
             pass
         finally:
-            if not dry_run:
+            if not dry_run and not handed_over:
                 self.send(self.joints(), 0.5)              # hold where it is
             if logf:
                 logf.close()
         ms = lambda v, f: round(1000 * f(v), 1) if v else None   # noqa: E731
-        return dict(actions=n_act, clamped=clipped, late_ticks=late, chunks=len(t_chunk),
+        return dict(run_s=round(time.monotonic() - start, 2), actions=n_act, clamped=clipped, late_ticks=late, chunks=len(t_chunk),
+                    stale=stale or None,
                     chunk_ms_median=ms(t_chunk, np.median), chunk_ms_max=ms(t_chunk, np.max),
                     step_ms_median=ms([t for t in t_all if t not in t_chunk] or t_all, np.median))
 
