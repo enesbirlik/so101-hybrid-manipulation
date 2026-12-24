@@ -58,6 +58,44 @@ python3 so101_policy/scripts/eval_policy_sim.py --report <name> <other name>
   judged by being upright, inside the place band and away from the start, not by distance to a target.
 - **Output:** `~/so101_data/eval/<tag>.jsonl`, with `--action-logs` also per-trial joints and actions.
 
+## Takeover: from the policy to the classical planner
+
+A policy that gets stuck does not have to fail the task. `--takeover` runs both parts in one trial:
+
+```bash
+~/.venvs/lerobot/bin/pip install scipy          # the planner's IK, once
+~/.venvs/lerobot/bin/python so101_policy/scripts/eval_policy_sim.py --policy <pretrained_model> --rename-map '{}' \
+    --cube 50 --target --takeover --tag <name>
+```
+
+- **Noticing (`watch.py`):** hanging still, no progress, closing on nothing, a cube caught across an edge, a drop, a
+  stalled carry. It uses joints and the gripper only, no simulator truth, so it can run on the real arm. The
+  thresholds were set on the sim runs of the v5 model and still have to be checked there.
+- **Taking over (`expert.py`, `takeover.py`):** plans from the present joints with the same `GraspPlanner` as the fast
+  pick. A hand low beside the cube rises first, a hand right over it goes straight on down, a cube already in the jaws
+  is carried to the target. It can be stopped at any time and closes only with the torque limit on.
+- **Cube pose:** in the evaluation the planner gets the cube's true pose; on the real arm it has to come from
+  perception.
+
+RESULTS_PLACEHOLDER
+
+## Recovery data (DAgger)
+
+The takeovers are also demonstrations, of exactly the states the policy gets stuck in and its own demos never show:
+
+```bash
+~/.venvs/lerobot/bin/python so101_policy/scripts/collect_recovery.py --policy <pretrained_model> --rename-map '{}' \
+    --cube 50 --episodes 400 --session <session>
+env -u PYTHONPATH ~/.venvs/lerobot/bin/python so101_policy/scripts/to_lerobot.py \
+    ~/so101_data/demos/raw/<original session> ~/so101_data/demos/raw/<session> --out ~/so101_data/demos/lerobot/<name>
+```
+
+- **Raw episodes** hold the whole run; `meta.json` has `takeover_frame` (first frame the planner moved the arm in) and
+  the reason. The dataset gets only the frames from there on, and `meta/recovery.json` lists which of its episodes are
+  recoveries.
+- **Clean** = placed within 15 mm, upright, grasped at the first try. Everything else stays out of the dataset.
+- Cube starts within 1 cm of the 16 evaluation poses are never used.
+
 ## Next
 
 - A fixed top camera (SmolVLA expects a scene view next to the wrist view).

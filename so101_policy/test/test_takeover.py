@@ -170,6 +170,17 @@ def test_takeover_with_the_cube_in_the_jaws_never_opens_them_before_the_target(e
     assert np.linalg.norm(arm.cube - TARGET) < 0.006
 
 
+def test_nothing_is_planned_while_the_arm_works(ex, monkeypatch):
+    """Everything planned before the first motion: no standing still with the cube in the jaws."""
+    arm = FakeArm(ex, LOOK)
+    calls, began = [], []
+    for name in ("pick", "place"):
+        f = getattr(ex, name)
+        monkeypatch.setattr(ex, name, lambda *a, f=f, name=name: calls.append((name, bool(began))) or f(*a))
+    assert takeover(ex, arm).run(pose(arm), TARGET, on_start=lambda: began.append(1)).ok
+    assert calls == [("pick", False), ("place", False)]
+
+
 def test_a_miss_is_tried_again_and_then_given_up(ex):
     arm = FakeArm(ex, LOOK, slips=1)
     assert takeover(ex, arm).run(pose(arm), TARGET).attempts == 2

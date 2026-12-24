@@ -168,16 +168,20 @@ class Takeover:
             f, self.on_start = self.on_start, None
             f()
 
-    def _pick(self, cube_pose):
-        """-> '' (held) or why not."""
+    def _pick(self, cube_pose, target_xy):
+        """-> '' (held) or why not. The place is planned here too, before anything moves: planning it with the cube
+        in the jaws left the arm standing for 1-2 s, and a policy trained on that learns to stand still."""
         p, S = self.ex.p, self.scale
         c = cube_pose()
         if c is None:
             return "cube not known"
         t = self.clock()
         pp, why = self.ex.pick(self.io.q(), self.io.grip_deg(), np.array(c[:2]), c[3])
+        self.placing = None
+        if pp is not None:
+            self.placing, why = self.ex.place(pp.plan.grasp.q, target_xy, pp.plan)
         self.res.plan_s += self.clock() - t
-        if pp is None:
+        if self.placing is None:
             return why
         self._begin()
         if self.res.attempts == 0:
@@ -201,7 +205,7 @@ class Takeover:
             self._wait(lambda: self.io.grip_deg() >= self.release_deg, 0.6)
             self._go(self.ex.retreat(pp.plan))
             return f"{gs}: jaws at {g:.1f} deg"
-        self.grip_at, self.picked = g, pp.plan
+        self.grip_at = g
         return ""
 
     def _still_held(self):
@@ -209,12 +213,14 @@ class Takeover:
 
     def _place(self, target_xy):
         p, S = self.ex.p, self.scale
-        t = self.clock()
-        pp, why = self.ex.place(self.io.q(), target_xy, self.picked)
-        self.res.plan_s += self.clock() - t
-        if pp is None:
-            return why
-        self._begin()
+        pp = self.placing
+        if pp is None:                   # the policy picked the cube
+            t = self.clock()
+            pp, why = self.ex.place(self.io.q(), target_xy)
+            self.res.plan_s += self.clock() - t
+            if pp is None:
+                return why
+            self._begin()
         b = bias_at(self.bias_points, target_xy)
         for path in pp.paths:
             self._go(path, b if path.name == "descend" else None)
@@ -231,7 +237,7 @@ class Takeover:
         self.abort = abort or (lambda: False)
         self.on_start = on_start
         self.res = Result(False)
-        self.picked = None               # plan of the last good pick (None: the policy picked the cube)
+        self.placing = None              # the way from the last pick to the target (None: the policy picked the cube)
         self.t0 = self.clock()
         target_xy = np.asarray(target_xy, float)
         why = ""
@@ -245,7 +251,7 @@ class Takeover:
                 if not holding:
                     if self.res.attempts >= self.max_picks:
                         break
-                    why = self._pick(cube_pose)
+                    why = self._pick(cube_pose, target_xy)
                     if why:
                         if "deg" not in why:             # no plan: trying again changes nothing
                             break
