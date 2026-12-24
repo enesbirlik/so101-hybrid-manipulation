@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ws/src/so101-hybrid-manipulation
+
+      # The dashboard needs a GPU window and downloads raylib / ImGui: it is built on the robot's PC only.
+      - name: Leave the dashboard out
+        run: touch ws/src/so101-hybrid-manipulation/so101_dashboard/COLCON_IGNORE
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          rosdep update
+          rosdep install --from-paths ws/src --ignore-src -y --rosdistro jazzy
+
+      - name: Build
+        working-directory: ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --event-handlers console_direct+
+
+      - name: Test
+        working-directory: ws
+        run: |
+          source install/setup.bash
+          colcon test --event-handlers console_direct+ --return-code-on-test-failure
+
+      - name: Test summary
+        if: always()
+        working-directory: ws
+        run: colcon test-result --all --verbose || true
