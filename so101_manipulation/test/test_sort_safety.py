@@ -14,7 +14,7 @@ rclpy = pytest.importorskip("rclpy")
 
 from rclpy.action import GoalResponse                                               # noqa: E402
 from rclpy.task import Future                                                       # noqa: E402
-from std_msgs.msg import String                                                     # noqa: E402
+from std_msgs.msg import Bool, String                                                 # noqa: E402
 from std_srvs.srv import Trigger                                                    # noqa: E402
 
 from so101_manipulation import sort_book as sb                                      # noqa: E402
@@ -153,6 +153,7 @@ def node(ros, monkeypatch, tmp_path):
     monkeypatch.setattr(rclpy.node.Node, "__init__", lambda self, name, **kw: init(self, name, context=ros, **kw))
     n = sn.SortNode()
     n.p.runs_dir = str(tmp_path)
+    n.intruder.on = False                      # its tests turn it on
     monkeypatch.setattr(n.motion, "ready", lambda *_: True)
     monkeypatch.setattr(n.motion, "stale", lambda: "")
     monkeypatch.setattr(n.arm.grip, "age", lambda: 0.0)
@@ -364,6 +365,152 @@ def test_no_descent_ends_with_the_arm_still_pushing(looking, monkeypatch):
     looking.world.pop("cube_1")
     assert run_goal(looking, lambda r: looking.place_body(r, "", {}), sn.PlaceObject)[1] == "ok"
     assert did == ["down", "ease", "close", "down", "ease", "release"]
+
+
+# --- somebody at the table -------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def watched(looking, monkeypatch):
+    """`looking` with the intruder stop on, nobody there at first; .rows: the log; .stops: times the arm was stopped."""
+    n = looking
+    n.intruder = sb.Intruder(True, 0.3, 0.2)
+    n.rows, n.stops = [], []
+    n.log = SimpleNamespace(write=lambda kind, **k: n.rows.append((kind, k)), path="", n=0)
+    n.arm.height = lambda: 0.05
+    monkeypatch.setattr(n.motion, "stop_all", lambda: n.stops.append(time.monotonic()))
+    return n
+
+
+def says(node, there):
+    node.on_intruder(Bool(data=there))
+
+
+def test_the_intruder_stop_is_on_by_default():
+    assert sn.PARAMS["intruder_stop"][0] is True and sn.PARAMS["intruder_topic"][0] == "/table_objects/intruder"
+
+
+@pytest.mark.parametrize("kind", [sn.PickObject, sn.PlaceObject])
+@pytest.mark.parametrize("then", ["true", "one true", "silence"])
+def test_somebody_at_the_table_stops_a_motion(watched, kind, then):
+    """True | true for one message only | no message any more."""
+    says(watched, False)
+    began = []
+
+    def body(_):
+        watched.phase = "carry"
+        began.append(time.monotonic())
+        for k in range(100):
+            if k == 5 and then != "silence":
+                says(watched, True)
+                assert watched.stops                          # from the message itself, whatever this thread does
+            if then == "one true" and k < 5 or then == "one true" and k == 6:
+                says(watched, False)
+            time.sleep(0.01)
+            watched.motion.check_cancel()
+    res, outcome = run_goal(watched, body, kind)
+    assert outcome == "intruder" and not res.success and watched.stops[0] - began[0] < 0.5
+    (row, what), = watched.rows
+    assert row == "intruder_stop" and what["phase"] == "carry"
+
+
+def test_no_goal_starts_with_somebody_at_the_table(watched):
+    says(watched, True)
+    ran = []
+    assert run_goal(watched, lambda _: ran.append(1))[1] == "intruder"
+    watched.intruder = sb.Intruder(True, 0.3, 0.2)                # and none before the camera has said anything
+    assert run_goal(watched, lambda _: ran.append(1))[1] == "intruder"
+    assert not ran and not watched.rows                         # nothing moved: not a stop to count
+
+
+def test_a_look_waits_until_the_table_is_clear_and_goes_on_after_a_stop(watched):
+    """There for 10 steps; comes back once while the arm is on its way to the look pose."""
+    went = []
+
+    def script(k):
+        talk(watched, [("cube_1", 20, 0, 0.0)])
+        says(watched, k <= 10)
+
+    def transfer(*_, **__):
+        went.append((time.monotonic(), watched.intruder.raised_t))
+        if len(went) == 1:
+            says(watched, True)
+            watched.motion.check_cancel()
+        return SimpleNamespace(planner="x")
+    watched.script, watched.arm.transfer = script, transfer
+    res, outcome = look(watched)
+    assert outcome == "ok" and res.object_id == "cube_1" and len(went) == 2
+    assert all(t - raised >= 0.2 for t, raised in went)
+    assert [k["phase"] for kind, k in watched.rows if kind == "intruder_stop"] == ["transit"]
+
+
+def test_a_look_gives_up_after_too_many_stops(watched):
+    watched.script = lambda k: says(watched, False)
+    watched.intruder_stops = watched.p.max_intruder_stops
+    res, outcome = look(watched)
+    assert outcome == "error" and "false alarms" in res.message
+
+
+def test_after_somebody_was_there_only_a_new_look_counts(watched):
+    def script(_):
+        talk(watched, [("cube_1", 20, 0, 0.0)])
+        says(watched, False)
+    watched.script = script
+    assert look(watched)[0].object_id == "cube_1"
+    says(watched, True)                                      # between two goals
+    says(watched, False)
+    watched.arm.plan_pick = lambda *_: pytest.fail("planned on an old look")
+    res, outcome = run_goal(watched, lambda r: watched.pick_body(r, "cube_1", {}))
+    assert outcome == "intruder" and "look again" in res.message
+    watched.held = {"id": "cube_1", "kind": "cube", "size": np.array([0.03] * 3), "xy": np.array([0.2, 0.0])}
+    assert run_goal(watched, lambda r: watched.place_body(r, "", {}), sn.PlaceObject)[1] == "intruder"
+
+
+def test_an_intruder_stop_is_no_failed_attempt_and_lets_go_of_nothing(watched, monkeypatch):
+    def script(_):
+        talk(watched, [("cube_1", 20, 0, 0.0)])
+        says(watched, False)
+    watched.script = script
+    look(watched)
+    plan = SimpleNamespace(roll=0.0, grasp=SimpleNamespace(tilt_deg=0.0), close_yaw=0.0, open_deg=30.0, hover=SimpleNamespace(q=np.zeros(5)),
+                           summary=lambda: "")
+
+    def transfer(*_, **__):
+        says(watched, True)
+        watched.motion.check_cancel()
+    a, m = watched.arm, watched.motion
+    a.plan_pick, a.plan_place = lambda *_: (plan, "best"), lambda *_: (plan, np.array([0.17, -0.14]), True)
+    to_look_pose, a.transfer = a.transfer, transfer
+    m.grip, m.need_fresh, m.send_async = lambda: 0.0, lambda: None, lambda *_, **__: None
+    gh = SimpleNamespace(request=SimpleNamespace(object_id="cube_1", zone=""), is_cancel_requested=False, publish_feedback=lambda _: None,
+                         succeed=lambda: None, abort=lambda: None, goal_id=SimpleNamespace(uuid=bytes(16)))
+    assert watched.pick(gh).outcome == "intruder"
+    h, = watched.book.items
+    assert (h.attempts, h.used, watched.picks) == (0, [], 0)
+    a.transfer = to_look_pose
+    assert look(watched)[1] == "ok"
+    with monkeypatch.context() as at_hover:                  # the table's word is heard a moment before the stop
+        at_hover.setattr(m, "wait_result", lambda *_: True)
+        at_hover.setattr(watched, "still_there", lambda *_: watched.intruder.hear(True, time.monotonic()) or (False, ""))
+        assert watched.pick(gh).outcome == "intruder" and h.used == []
+    assert look(watched)[1] == "ok"
+    a.transfer = transfer
+    watched.held = held = {"id": "cube_1", "kind": "cube", "size": np.array([0.03] * 3), "xy": np.array([0.2, 0.0]), "rec": {"object": "cube_1"}}
+    monkeypatch.setattr(watched.arm, "release", lambda *_: pytest.fail("let go"), raising=False)
+    assert watched.place(gh).outcome == "intruder"
+    assert watched.held is held and watched.place_failures == 0
+    assert [k["phase"] for kind, k in watched.rows if kind == "intruder_stop"] == ["approach", "check", "carry"]
+
+
+def test_switched_off_it_says_so_loudly(watched, monkeypatch):
+    said = []
+    monkeypatch.setattr(watched, "get_logger", lambda: SimpleNamespace(error=said.append, info=print, warn=print))
+    watched.warn_unguarded()
+    assert not said
+    watched.intruder.on = False
+    watched.warn_unguarded()
+    assert "OFF" in said[0]
+    says(watched, True)
+    assert run_goal(watched, lambda _: None)[1] == "ok"
 
 
 # --- Motion ------------------------------------------------------------------------------------------------------------------

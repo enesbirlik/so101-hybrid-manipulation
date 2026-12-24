@@ -6,7 +6,8 @@
     StartRun              is refused for as long as the controllers are not up (it waits 3 s for them each time)
     Repeat (endless)      one object per round; ends when a child fails
     LookTable             MoveIt to the look pose, look, choose. It is also the retreat after a miss or a drop, and it
-                          chooses the same object again until its attempts are used up, then leaves it
+                          chooses the same object again until its attempts are used up, then leaves it.
+                          While somebody is at the table it waits, up to 10 minutes (hence the long timeout)
     StillWork             fails once the table is clear, which ends the Repeat; the Fallback then checks that this was
                           the reason and not a look that kept failing (camera gone, stopped, help needed)
     ForceSuccess          a failed pick or place is not the end: the next look sees what is where now
@@ -24,7 +25,7 @@
         <Repeat name="EachObject" num_cycles="-1">
           <Sequence name="OneObject">
             <RetryUntilSuccessful name="LookRetry" num_attempts="3">
-              <LookTable name="Look" object_id="{object_id}" table_clear="{table_clear}" holding="{holding}" timeout_s="60"/>
+              <LookTable name="Look" object_id="{object_id}" table_clear="{table_clear}" holding="{holding}" timeout_s="700"/>
             </RetryUntilSuccessful>
             <ScriptCondition name="StillWork" code="!table_clear"/>
             <ForceSuccess name="WhateverHappens">

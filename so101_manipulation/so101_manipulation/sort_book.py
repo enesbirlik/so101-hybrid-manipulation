@@ -48,10 +48,40 @@ class Seen:
         return self.xyz[:2]
 
 
+class Intruder:
+    """Somebody at the table? By the camera's word (/table_objects/intruder); no word for stale_s counts as yes."""
+
+    def __init__(self, on=True, stale_s=1.0, clear_s=2.0):
+        self.on, self.stale_s, self.clear_s = on, stale_s, clear_s
+        self.there, self.heard_t, self.raised_t = True, -math.inf, -math.inf
+
+    def hear(self, there, now):
+        quiet = now - self.heard_t > self.stale_s
+        self.there, self.heard_t = bool(there), now
+        if there or quiet:
+            self.raised_t = now                    # the last time the table was not known to be clear
+
+    def why(self, now) -> str:
+        """Why nothing may move now, or ''."""
+        if not self.on:
+            return ""
+        if now - self.heard_t > self.stale_s:
+            return "no word from the camera whether somebody is at the table"
+        return "somebody is at the table" if self.there else ""
+
+    def clear(self, now) -> bool:
+        """Nobody there, and that for clear_s."""
+        return not self.on or (not self.why(now) and now - self.raised_t >= self.clear_s)
+
+    def since(self, t) -> bool:
+        """Was anybody (possibly) there after `t`?"""
+        return self.on and self.raised_t > t
+
+
 class ObjectTable:
     """What the camera has said, by the time of its images (Seen.t), not of its messages: a pose can be a second old
-    when it arrives, and a hidden object is repeated for up to 30 s with the stamp of its last sighting. So "listed"
-    is not "there", and nothing is known about the table after `clock`, the time of the newest image that was looked at."""
+    when it arrives, and an object that is hidden, or seen only in part or in a heap with something new, is repeated for
+    up to 30 s with the stamp of its last sighting. So "listed" is not "there", and nothing is known about the table after `clock`, the time of the newest image that was looked at."""
 
     LOST_S = 1.0        # perception drops what it does not see in plain view for this long (TrackParams.lost_s)
 
@@ -96,10 +126,10 @@ class ObjectTable:
             (seen if settled else unsettled)[k] = replace(obs[-1], xyz=c if settled else obs[-1].xyz)
         return seen, unsettled, hidden
 
-    def still_at(self, obj_id, spot, since, now, max_age_s, moved_m) -> tuple:
+    def still_at(self, obj_id, spot, since, now, max_age_s, moved_m, raised=-math.inf) -> tuple:
         """(True | False | None = cannot tell yet, why): does the object still lie at `spot`, with the hand over it
         since `since`? By an image from after that; when the hand hides the object, by the last one that showed it,
-        if that is not older than max_age_s."""
+        if that is not older than max_age_s and nobody was at the table after it (`raised`: the last time)."""
         if now - self.last_message > 1.0:
             return None, "the camera has gone quiet"
         if self.listed.get(obj_id, -math.inf) < self.last_message:
@@ -112,6 +142,8 @@ class ObjectTable:
             return False, f"it moved {off * 1000:.0f} mm"
         if last.t > since:
             return True, f"seen there {now - last.t:.1f} s ago"
+        if raised > last.t:
+            return False, "somebody was at the table after it was last seen"
         if self.clock < max(since, last.t + self.LOST_S) + 0.3:
             return None, "no new image yet"
         if now - last.t > max_age_s:                          # listed all the same: the hand hides it

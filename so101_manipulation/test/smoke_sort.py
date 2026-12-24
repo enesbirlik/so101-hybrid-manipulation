@@ -24,7 +24,7 @@ from control_msgs.msg import JointTrajectoryControllerState  # noqa: E402
 from rclpy.action import ActionClient  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
-from std_msgs.msg import String  # noqa: E402
+from std_msgs.msg import Bool, Float64MultiArray, String  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 from so101_manipulation_interfaces.action import LookTable, PickObject, PlaceObject  # noqa: E402
@@ -57,6 +57,9 @@ class Driver:
         self.services = {k: n.create_client(Trigger, f"/table_sort/{k}") for k in ("start", "stop")}
         self.goals, self.heartbeat = [], n.create_publisher(String, "/goal_heartbeat", 10)
         n.create_timer(0.1, self.beat)
+        self.intruder, self.torques = n.create_publisher(Bool, "/table_objects/intruder", 10), []
+        n.create_subscription(Float64MultiArray, "/gripper_torque_controller/commands",
+                              lambda m: self.torques.append((time.monotonic(), m.data[0])), 50)
         ex = MultiThreadedExecutor(3)
         ex.add_node(n)
         threading.Thread(target=ex.spin, daemon=True).start()
@@ -125,6 +128,8 @@ def check(d, phase, by):
         assert said.success, said.message
     elif by == "vanish":
         d.goals = []                     # the client is dead; this node goes on listening to the feedback
+    elif by == "intruder":
+        d.intruder.publish(Bool(data=True))         # one message; the fake table goes on saying false
     else:
         gh.cancel_goal_async()
     res = wait(fut, 5)
@@ -135,6 +140,7 @@ def check(d, phase, by):
     print(f"{phase:14} by {by:6}: ended after {took * 1000:4.0f} ms ({res.result.message[:60]}), then moved {moved:.2f} deg"
           + (f", still holding {held['id']}" if held else ""), flush=True)
     assert took < (1.6 if by == "vanish" else 1.0) and moved < 0.5 and not res.result.success
+    assert not [v for t, v in d.torques if t0 + 0.05 < t < t0 + took + 1.3], "the gripper's torque limit was touched"
     if by == "stop":
         gh, _ = d.send("look")
         assert not gh.accepted, "a goal was accepted after ~/stop"
@@ -143,7 +149,7 @@ def check(d, phase, by):
 def main():
     d, bad = Driver(), 0
     for k, phase in enumerate(sys.argv[1:] or PHASES):
-        for by in (("stop", "cancel") if k % 2 == 0 else ("cancel", "stop")) + (("vanish",) if phase in LONG else ()):
+        for by in (("stop", "cancel") if k % 2 == 0 else ("cancel", "stop")) + (() if phase in ("transit", "look") else ("intruder",)) + (("vanish",) if phase in LONG else ()):
             d.track = {c: [] for c in d.track}
             try:
                 check(d, phase, by)
