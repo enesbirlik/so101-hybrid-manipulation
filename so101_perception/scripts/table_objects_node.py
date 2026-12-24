@@ -8,6 +8,9 @@ Publishes   table_objects                      vision_msgs/Detection3DArray in b
 Service     capture_table_reference            std_srvs/Trigger: the table is empty now, remember it
                                                (median of the last images -> reference_image)
 
+The array's header.stamp is the time of the newest image that went through the detector (0: none yet), not of the
+message: messages repeat the last picture, and an empty one without a new stamp says nothing about the table.
+
 One Detection3D per object:
     id                              "sock_<n>" (stable while the sock is tracked) or "cube_<tag id>"
     header.stamp                    the last image it was seen in
@@ -33,6 +36,7 @@ import numpy as np
 import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from builtin_interfaces.msg import Time
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -84,7 +88,7 @@ class TableObjectsNode(Node):
         self.socks, self.cubes = to.SockTracker(track), to.CubeMemory(track)
         self.lock = threading.Lock()                           # trackers, joints, frames
         self.arm, self.joints = None, deque(maxlen=400)
-        self.new_reference = None
+        self.new_reference, self.looked_at = None, Time()      # looked_at: stamp of the newest image that was detected on
         self.frames, self.last_run = deque(maxlen=5), 0.0
 
         self.pub = self.create_publisher(Detection3DArray, "table_objects", 10)
@@ -169,6 +173,7 @@ class TableObjectsNode(Node):
         with self.lock:
             self.socks.update(r.socks, t, hidden)
             self.cubes.update(r.cubes, t, hidden)
+            self.looked_at = msg.header.stamp
             tracked = [(f"sock_{tr.k}", tr.sock, tr.grasps, self.socks.score(tr, t)) for tr in self.socks.confirmed()]
         if self.pub_image.get_subscription_count():
             jpg = cv2.imencode(".jpg", to.draw(img, self.det, r, tracked), [cv2.IMWRITE_JPEG_QUALITY, 80])[1]
@@ -198,8 +203,9 @@ class TableObjectsNode(Node):
         now = self.get_clock().now()
         t = now.nanoseconds * 1e-9
         arr = Detection3DArray()
-        arr.header.frame_id, arr.header.stamp = self.frame, now.to_msg()
+        arr.header.frame_id = self.frame
         with self.lock:
+            arr.header.stamp = self.looked_at
             socks = [(tr, self.socks.score(tr, t)) for tr in self.socks.confirmed() if tr.age(t) <= self.socks.p.hold_s]
             cubes = [c for c in self.cubes.items(t) if c[1].age(t) <= self.cubes.p.hold_s]
         p = self.det.p

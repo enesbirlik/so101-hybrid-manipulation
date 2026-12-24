@@ -271,3 +271,32 @@ def test_real_frame_with_the_arm_up():
 def test_real_heaps_of_two_socks_are_reported_as_uncertain(name):
     r = detector(reference=real("empty")).detect(real(name))
     assert 1 <= len(r.socks) <= 2 and all(s.score < 0.7 for s in r.socks)
+
+
+def test_the_message_carries_the_time_of_the_last_image():
+    """A stuck detector or camera goes on publishing: only an image that was really looked at makes a new stamp."""
+    pytest.importorskip("rclpy")
+    from rclpy.clock import Clock
+    from sensor_msgs.msg import CompressedImage
+    import threading
+    from types import SimpleNamespace
+    import table_objects_node as ton
+    n, sent = ton.TableObjectsNode.__new__(ton.TableObjectsNode), []
+    n.lock, n.frames, n.new_reference, n.looked_at = threading.Lock(), [], None, ton.Time()
+    n.det, n.frame, n.max_hz, n.last_run = detector(), "base_link", 1000.0, 0.0
+    n.socks, n.cubes = to.SockTracker(), to.CubeMemory()
+    n.get_clock, n.pub = Clock, SimpleNamespace(publish=sent.append)
+    n.pub_image = SimpleNamespace(get_subscription_count=lambda: 0)
+    n.get_logger = lambda: SimpleNamespace(warn=lambda *a, **k: None)
+    n.arm_masks = lambda t, shape: (None, None)
+    n.publish()
+    assert sent[-1].header.stamp.sec == 0
+    ok, bad = (CompressedImage(data=cv2.imencode(".jpg", im)[1].tobytes()) for im in (np.full((H, W, 3), 200, np.uint8), np.zeros((8, 8, 3), np.uint8)))
+    ok.header.stamp.sec, bad.header.stamp.sec = 100, 200
+    n.on_image(ok)
+    n.publish()
+    assert sent[-1].header.stamp.sec == 100
+    n.det.detect = None                                 # from here on every detection fails
+    n.on_image(bad)
+    n.publish()
+    assert sent[-1].header.stamp.sec == 100
