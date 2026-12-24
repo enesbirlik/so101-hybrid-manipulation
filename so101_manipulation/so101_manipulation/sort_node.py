@@ -275,7 +275,7 @@ class SortNode(Node):
 
     def warn_unguarded(self):
         if not self.intruder.on:
-            self.get_logger().error("INTRUDER STOP IS OFF (intruder_stop:=false): the arm will NOT stop when somebody reaches in")
+            self.get_logger().error("INTRUDER STOP IS OFF (parameter intruder_stop): the arm will NOT stop when somebody reaches in")
 
     def on_objects(self, m):
         if m.header.frame_id not in ("", "base_link"):
