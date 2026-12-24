@@ -69,7 +69,7 @@ class Jaws:
         return self.last
 
 
-def close(feel, jaws, start=30.0, floor=-7.0, speed=6.0, rate=50.0, settle=0.4, stop=True, mangle=None):
+def close(feel, jaws, start=30.0, floor=-9.0, speed=6.0, rate=50.0, settle=0.4, stop=True, mangle=None):
     """Ramp the command down into `feel` until it is firm or at the floor; `mangle(k, sample)` edits samples."""
     t = k = 0
     while True:
