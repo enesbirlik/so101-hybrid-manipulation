@@ -9,7 +9,10 @@
   ~/report  std_srvs/Trigger   end the run and answer with its summary
   ~/state   std_msgs/String    (transient local) JSON: run, action, phase, what is held
   /arm_owner  std_msgs/String  (transient local) JSON {"owner": "table_sort"} from ~/start until the run ends, else
-                               {"owner": ""}: others that move the arm can look here first
+                               {"owner": ""}: others that move the arm ask arm_owner.py first
+
+A goal runs only as long as its own client says that it is alive: /goal_heartbeat (std_msgs/String) with the goal's id
+in hex, at least once per `client_lost_s`. so101_bt's leaves send it; `ros2 action send_goal` does not.
 
 so101_bt's sort_table.xml calls them in turn. Every attempt becomes one line in ~/so101_data/touch_sort/runs/*.jsonl
 (sort_log.py; `so101_sort summary` prints it), the closing curves go next to it (*_curves.jsonl).
@@ -76,7 +79,7 @@ PARAMS = {
     "look_deg": ([0.0, -74.3, 41.4, 90.0, -85.0], "arm pose that leaves the table free for the top camera"),
     "look_settle_s": (0.3, "images taken earlier than this after the arm stopped do not count"),
     "look_wait_s": (6.0, "look at most this long; it ends as soon as every listed object was seen in new images"),
-    "look_min_images": (2, "images an object must be seen in"),
+    "look_min_images": (3, "images an object must be seen in, no two of them more than 1 cm apart"),
     "max_unsettled": (2, "an object that does not lie still in this many looks in a row is given up"),
     "hover_check_s": (4.0, "at the hover: wait at most this long for the camera's word that the object is still there"),
     "sight_age_s": (15.0, "with the hand hiding it: the last sighting must not be older (TBM; look -> hover takes 5-10 s)"),
@@ -121,7 +124,7 @@ PARAMS = {
                               "floor the angle alone decides); the simulated "
                               "servo invents 35 mA for empty jaws, so the mock launch raises it"),
     "stale_s": (0.3, "joint or controller states older than this stop the arm"),
-    "client_lost_s": (1.0, "a goal whose client has gone for this long is canceled"),
+    "client_lost_s": (1.0, "a goal without a /goal_heartbeat from its client for this long is canceled"),
     "drop_confirm_s": (0.25, "empty jaws for this long = dropped"),
     # moving
     "velocity_scale": (0.3, "MoveIt transfers: fraction of the 3 rad/s limit (slow moves shake: stay above 0.1)"),
@@ -172,6 +175,7 @@ class SortNode(Node):
                                  latched, callback_group=self.cg)
         self.create_subscription(Detection3DArray, p.objects_topic, self.on_objects, 10, callback_group=self.cg)
         self.create_timer(0.05, self.watch_grip, callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_subscription(String, "/goal_heartbeat", self.on_heartbeat, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.create_timer(0.2, self.watch_others, callback_group=MutuallyExclusiveCallbackGroup())
         for name, cb in (("start", self.on_start), ("stop", self.on_stop), ("report", self.on_report)):
             self.create_service(Trigger, f"~/{name}", cb, callback_group=self.cg)
@@ -225,15 +229,19 @@ class SortNode(Node):
             return "the pick node (cube_pick_place) is busy or holds a cube"
         return ""
 
+    def on_heartbeat(self, m):
+        """Counted by goal id: the topic itself says nothing, anybody may listen or talk there."""
+        goal = self.goal
+        if goal is not None and m.data == goal.id:
+            goal.beat = time.monotonic()
+
     def watch_others(self):
         """During a goal: has its client gone, or did the pick node start to move? Then the goal is canceled."""
         goal = self.goal
         if goal is None:
             return
-        if self.count_subscribers(f"{self.get_fully_qualified_name()}/{goal.name}/_action/feedback"):
-            goal.client_t = time.monotonic()
-        elif goal.client_t is not None and time.monotonic() - goal.client_t > self.p.client_lost_s:
-            goal.give_up = goal.give_up or "its client has gone"
+        if time.monotonic() - goal.beat > self.p.client_lost_s:
+            goal.give_up = goal.give_up or "its client has gone: no /goal_heartbeat"
         goal.give_up = goal.give_up or self.other_busy()
 
     def on_objects(self, m):
@@ -320,7 +328,8 @@ class SortNode(Node):
             gh.abort()
             return res, "error"
         name = {LookTable: "look", PickObject: "pick", PlaceObject: "place"}[kind]
-        goal = self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback, name=name, client_t=None, give_up="")
+        goal = self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback, name=name, id=bytes(gh.goal_id.uuid).hex(),
+                                           beat=time.monotonic(), give_up="")
         self.timer, self.phase, outcome = PhaseTimer(), "", ""
         self.motion.cancel_check = lambda: self.stopped or gh.is_cancel_requested or bool(goal.give_up)
         try:
@@ -596,7 +605,8 @@ class SortNode(Node):
                          "grasp_h": p.cube_grasp_height, "rec": {**rec, "label": kind}}
             res.label, res.message = kind, f"dry: went to {obj.id} and back up"
             return
-        # with contact 1.5 mm up: the moving jaw swings 0.6 mm lower than the fixed one while it closes
+        # with contact 1.5 mm up: on its arc the moving jaw goes up to 2.8 mm lower than the fixed one (near 10 deg) and
+        # ends 1-2 mm higher at the floor of the close
         arm.ease(plan, 0.0015 if d.contact else 0.0)
         self.enter("grasp")
         g = arm.close()

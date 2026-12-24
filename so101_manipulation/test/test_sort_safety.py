@@ -223,7 +223,7 @@ def test_stop_stops_the_arm_itself(node, monkeypatch):
 
 def run_goal(node, body, kind=sn.PickObject):
     gh = SimpleNamespace(is_cancel_requested=False, publish_feedback=lambda _: None, abort=lambda: None, canceled=lambda: None,
-                                   succeed=lambda: None)
+                                   succeed=lambda: None, goal_id=SimpleNamespace(uuid=np.arange(16, dtype=np.uint8)))
     node.stopped = False
     node.moveit.ready = lambda *_: True
     res, outcome = node.run(gh, kind, body)
@@ -240,20 +240,26 @@ def test_a_failed_goal_leaves_nothing_moving(node, monkeypatch):
     assert run_goal(node, body)[1] == "error" and calls
 
 
-def test_a_goal_ends_when_its_client_goes(node, monkeypatch):
-    clients = [1]
-    monkeypatch.setattr(node, "count_subscribers", lambda topic: clients[0] if topic == "/table_sort/pick/_action/feedback" else 0)
+OURS = "000102030405060708090a0b0c0d0e0f"           # the id of run_goal's goal
+
+
+@pytest.mark.parametrize("beats, outcome", [([OURS] * 30, "ok"), ([OURS] * 3, "canceled"), ([], "canceled"), (["ff" * 16] * 30, "canceled")])
+def test_a_goal_lives_as_long_as_its_own_client(node, monkeypatch, beats, outcome):
+    """Alive | died in the middle | died before it said anything | somebody else's client. Who listens to the feedback
+    (a rosbag, a dashboard) does not count."""
+    monkeypatch.setattr(node, "count_subscribers", lambda _: 5)
     monkeypatch.setattr(node.motion, "stop_all", lambda: None)
-    node.p.client_lost_s = 0.05
+    node.p.client_lost_s = 0.1
 
     def body(_):
-        for k in range(60):
-            clients[0] = int(k < 3)
+        for k in range(30):
+            if k < len(beats):
+                node.on_heartbeat(String(data=beats[k]))
             node.watch_others()
             node.motion.check_cancel()
             time.sleep(0.01)
-    res, outcome = run_goal(node, body)
-    assert outcome == "canceled" and "client" in res.message
+    res, got = run_goal(node, body)
+    assert got == outcome and (outcome == "ok" or "client" in res.message)
 
 
 # --- only what lies still, and is still there -----------------------------------------------------------------------------

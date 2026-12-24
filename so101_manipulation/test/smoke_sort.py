@@ -30,6 +30,7 @@ from std_srvs.srv import Trigger  # noqa: E402
 from so101_manipulation_interfaces.action import LookTable, PickObject, PlaceObject  # noqa: E402
 
 PHASES = ["transit", "look", "plan", "approach", "check", "descend", "grasp", "lift", "carry", "place_descend", "release"]
+LONG = ["transit", "descend", "grasp", "carry"]       # phases that outlast client_lost_s
 
 
 def wait(fut, secs):
@@ -54,11 +55,17 @@ class Driver:
         self.actions = {k: ActionClient(n, t, f"/table_sort/{k}") for k, t in
                         (("look", LookTable), ("pick", PickObject), ("place", PlaceObject))}
         self.services = {k: n.create_client(Trigger, f"/table_sort/{k}") for k in ("start", "stop")}
+        self.goals, self.heartbeat = [], n.create_publisher(String, "/goal_heartbeat", 10)
+        n.create_timer(0.1, self.beat)
         ex = MultiThreadedExecutor(3)
         ex.add_node(n)
         threading.Thread(target=ex.spin, daemon=True).start()
         for c in list(self.actions.values()) + list(self.services.values()):
             assert (c.wait_for_server if hasattr(c, "wait_for_server") else c.wait_for_service)(30.0), "the stack is not up"
+
+    def beat(self):
+        for gh in list(self.goals):
+            self.heartbeat.publish(String(data=bytes(gh.goal_id.uuid).hex()))
 
     def call(self, name):
         return wait(self.services[name].call_async(Trigger.Request()), 10)
@@ -66,6 +73,7 @@ class Driver:
     def send(self, name, **goal):
         c = self.actions[name]
         gh = wait(c.send_goal_async(c._action_type.Goal(**goal)), 5)
+        self.goals = [gh] if gh.accepted else []
         return gh, gh.get_result_async() if gh.accepted else None
 
     def run(self, name, **goal):
@@ -115,6 +123,8 @@ def check(d, phase, by):
     if by == "stop":
         said = d.call("stop")
         assert said.success, said.message
+    elif by == "vanish":
+        d.goals = []                     # the client is dead; this node goes on listening to the feedback
     else:
         gh.cancel_goal_async()
     res = wait(fut, 5)
@@ -124,7 +134,7 @@ def check(d, phase, by):
     held = d.state.get("held")
     print(f"{phase:14} by {by:6}: ended after {took * 1000:4.0f} ms ({res.result.message[:60]}), then moved {moved:.2f} deg"
           + (f", still holding {held['id']}" if held else ""), flush=True)
-    assert took < 1.0 and moved < 0.5 and not res.result.success
+    assert took < (1.6 if by == "vanish" else 1.0) and moved < 0.5 and not res.result.success
     if by == "stop":
         gh, _ = d.send("look")
         assert not gh.accepted, "a goal was accepted after ~/stop"
@@ -133,7 +143,7 @@ def check(d, phase, by):
 def main():
     d, bad = Driver(), 0
     for k, phase in enumerate(sys.argv[1:] or PHASES):
-        for by in (("stop", "cancel") if k % 2 == 0 else ("cancel", "stop")):
+        for by in (("stop", "cancel") if k % 2 == 0 else ("cancel", "stop")) + (("vanish",) if phase in LONG else ()):
             d.track = {c: [] for c in d.track}
             try:
                 check(d, phase, by)

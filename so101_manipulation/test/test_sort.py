@@ -33,8 +33,17 @@ def test_seen_means_in_new_images():
     assert set(tb.look(1.0)[0]) == {"cube_1"}                       # 0.4 is the usual score of a real tag cube
     s, u, h = tb.look(2.0)                                          # it came in after that, but was seen before
     assert (s, u) == ({}, {}) and set(h) == {"cube_1"} and tb.clock < 2.0
-    s, u, _ = tb.look(1.6)
-    assert s == {} and set(u) == {"cube_1"}                         # a single image is not enough
+    s, u, _ = tb.look(1.4)
+    assert s == {} and set(u) == {"cube_1"}                         # two images are not enough
+
+
+@pytest.mark.parametrize("xs, still", [((20, 22), False), ((20, 20.8, 21.6), False), ((20, 21, 21, 22), False), ((20, 20.9, 20.1), True)])
+def test_settled_means_no_two_sightings_apart(xs, still):
+    """20 and 22 cm are both 1 cm from their median, 21."""
+    tb = sb.ObjectTable(min_images=2)
+    for k, x in enumerate(xs):
+        tb.update(0.25 * k, 0.25 * k, [seen("cube_1", x, 0, 0.25 * k)])
+    assert bool(tb.look(-1.0)[0]) is still
 
 
 def test_a_repeated_message_is_one_sighting():

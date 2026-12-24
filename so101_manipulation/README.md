@@ -231,11 +231,11 @@ so101_sort stop | state | summary [FILE] | list                # stop works in e
 ```
 
 - **Ways:** MoveIt plans to joint goals between places (Pilz PTP; when that would collide the shortest of a few RRTConnect plans); the last centimetres are the straight lines of `grasp.py`. MoveIt only plans: the trajectories run through `Motion`, so cancel and drop watch act on them.
-- **Which arm:** nothing moves when the arm on the ROS domain (`/robot_description`) is not the one the launch was started for, or while the pick node is busy. `/arm_owner` (latched) says while a run owns the arm; other nodes do not check it yet.
+- **Which arm:** nothing moves when the arm on the ROS domain (`/robot_description`) is not the one the launch was started for, or while the pick node is busy. `/arm_owner` (latched) says while a run owns the arm; the pick node, `so101_push`, `so101_touch` and `so101_fast_pick` then refuse to move (`arm_owner.py`; `so101_topple`, `so101_feel_collect` and the dashboard do not ask).
 - **Down:** 20 mm/s all the way with the contact watch of `touch.py`, which needs 18 mm to arm; so every descent starts at least 7.7 cm up. At the hover the camera must say that the object still lies there (when the hand hides it: it did a few seconds ago). No descent is commanded lower than `sock_press_mm` under the table, the servo correction included.
-- **Stops by itself:** states older than 0.3 s, the client of the goal gone for 1 s, the pick node starting to move.
-- **Socks:** jaws at 55°, down until the table is felt or the command is `sock_press_mm` under it, 1.5 mm up, then `FeelClose`.
-- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must lie still in new images to be picked, a clear table needs a new image, and "it left its place" needs an image taken after the hand was away.
+- **Stops by itself:** states older than 0.3 s, no `/goal_heartbeat` with the goal's id for 1 s (its client has died; `so101_bt`'s leaves send it, `ros2 action send_goal` does not, so its goals end after 1 s), the pick node starting to move.
+- **Socks:** jaws at 55°, down until the table is felt or the command is `sock_press_mm` under it, 1.5 mm up, but never commanded under the model's table, then `FeelClose`. In the model both jaw tips then pass under the top of a fabric 2 mm thick; where the table lies 2 mm or more lower than `table_z` they may not.
+- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must lie still in three new images (no two more than 1 cm apart) to be picked, a clear table needs a new image, and "it left its place" needs an image taken after the hand was away.
 - **Held:** at the floor of the close the averaged resting angle decides alone (empty jaws draw as much current there as a loose grip); above it angle or current. The torque limit stays low from the hover to the release.
 - **Camera against fingers:** the fingers decide from confidence `feel_trust` on; the log keeps both.
 - Parameters with their defaults: `PARAMS` in `sort_node.py`; `(TBM)` marks guesses that the real arm has to confirm.
@@ -290,6 +290,7 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/feel.py`, `feel_close.py` | what the jaws closed on, and the close that finds out (above) |
 | `so101_manipulation/feel_collect.py`, `feel_train.py` | `so101_feel_collect`, `so101_feel_train`: labelled closes, thresholds vs trained classifier |
 | `so101_manipulation/sort_node.py`, `sort_skills.py`, `sort_book.py`, `sort_log.py`, `sort_cli.py` | `table_sort`: actions, motions and feeling, decisions (no ROS), run log, `so101_sort` |
+| `so101_manipulation/arm_owner.py` | does another node own the arm (`/arm_owner`)? |
 | `so101_manipulation/moveit_client.py` | plans from move_group: planning scene, PTP, shortest RRTConnect |
 | `so101_manipulation/fake_sort_world.py` | FAKE table for the mock runs of the sorting task |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |

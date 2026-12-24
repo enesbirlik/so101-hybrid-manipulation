@@ -55,7 +55,7 @@ class ObjectTable:
 
     LOST_S = 1.0        # perception drops what it does not see in plain view for this long (TrackParams.lost_s)
 
-    def __init__(self, min_score=0.2, min_images=2):
+    def __init__(self, min_score=0.2, min_images=3):
         self.min_score, self.min_images = min_score, min_images
         self.tracks: dict[str, deque] = {}    # id -> its sightings, one per image
         self.listed: dict[str, float] = {}    # id -> receive time of the last message that had it
@@ -78,7 +78,8 @@ class ObjectTable:
 
     def look(self, since, max_spread=0.01):
         """(seen, unsettled, hidden) of the objects in the newest message, each {id: Seen}: seen in enough images
-        after `since`, at the median of them; seen, but in too few images or still moving; only an old pose."""
+        after `since`, no two of them (the newest 6) further apart than max_spread [m], at their median; seen, but in too
+        few images or still moving; only an old pose."""
         seen, unsettled, hidden = {}, {}, {}
         for k, track in list(self.tracks.items()):
             if self.listed[k] < self.last_message:
@@ -90,7 +91,8 @@ class ObjectTable:
                 continue
             P = np.array([o.xyz for o in obs])
             c = np.median(P, axis=0)
-            settled = len(obs) >= self.min_images and np.max(np.linalg.norm(P[:, :2] - c[:2], axis=1)) <= max_spread
+            apart = np.max(np.linalg.norm(P[:, None, :2] - P[None, :, :2], axis=2))
+            settled = len(obs) >= self.min_images and apart <= max_spread
             (seen if settled else unsettled)[k] = replace(obs[-1], xyz=c if settled else obs[-1].xyz)
         return seen, unsettled, hidden
 
