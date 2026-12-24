@@ -56,7 +56,16 @@ def test_a_sock_already_touching_the_open_jaws():
 def test_thin_sock_is_never_a_cube_and_may_be_unsure():
     for f0 in (0.1, 0.3, 1.0):
         assert set(labels(sock(-3, 2, f0))) <= {"empty", "unsure", "sock"}
-    assert "unsure" in labels(sock(-4.6, 2, 2.0))
+
+
+def test_resting_angle_tells_a_thin_sock_from_nothing():
+    """real arm 2026-12-24, floor -9: empty jaws rest 0.65-0.74 deg above the command, two layers of a sock 1.09"""
+    def standing(rest_deg, load_pct):
+        def at_rest(k, s):
+            return s if s[1] > -8.99 else (s[0], s[1], s[1] + rest_deg, load_pct, s[4])
+        return close(GripFeel(), Jaws(None, 1), mangle=at_rest).label
+    assert standing(0.74, 4.4) == "empty" and standing(0.65, 4.4) == "empty"
+    assert standing(1.09, 6.0) == "sock"
 
 
 def test_a_slipping_sock_is_unsure_or_sock_never_a_cube():
