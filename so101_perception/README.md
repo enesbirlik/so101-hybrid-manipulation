@@ -69,6 +69,21 @@ ros2 launch so101_perception top_camera.launch.py cubes:=tags        # the top c
   - its weight is scaled by `secondary_weight` (0.5).
 - A track made only of top-camera views is never *stable* (score < 0.5), so a pick still needs the wrist camera's own views, as before.
 
+### Socks and cubes on the table: `/table_objects`
+
+```bash
+ros2 launch so101_perception table_objects.launch.py [camera:=true]     # next to demo.launch.py top_camera:=true
+ros2 service call /capture_table_reference std_srvs/srv/Trigger          # with the table empty; optional
+python3 scripts/table_objects_image.py IMAGE.jpg --out OVERLAY.jpg [--reference EMPTY.jpg]
+```
+
+- `scripts/table_objects_node.py` publishes `vision_msgs/Detection3DArray` in `base_link` at 5 Hz: `sock_<n>` with a grasp point and the closing direction of the jaws (a second-best grasp in `results[1]`), `cube_<tag>` with centre and yaw. The details are in its docstring, the method in `scripts/table_objects.py`.
+- Shadows are told from fabric by brightness relative to the lit table and by texture, not by subtracting a reference: the arm's shadow moves with the arm. The reference only removes what always lies on the table.
+- The arm is cut out by its colour and, with `joint_states` and `robot_description`, by its projected model (`scripts/arm_mask.py`).
+- One camera measures no height: the grasp height is the parameter `grasp_z`.
+- Two socks in one heap are split only at a clear neck; otherwise they come as one with a score below 0.6.
+- `table_objects_image.py IMAGE --drift-from CALIBRATION_IMAGE` says whether the camera has turned since its calibration, and what that does to positions on the table.
+
 ## ArUco cubes
 
 ```bash

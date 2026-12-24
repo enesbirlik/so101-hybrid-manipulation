@@ -165,6 +165,18 @@ def test_tracker_grasp_does_not_flip_on_one_frame():
     assert abs(tr.confirmed()[0].grasps[0].yaw - 1.2) < 0.1
 
 
+def test_tracker_keeps_the_full_view_when_the_arm_covers_a_part():
+    tr = to.SockTracker()
+    for i in range(3):
+        tr.update([make_sock(0.2, 0.1)], 0.2 * i)
+    part = make_sock(0.22, 0.11, yaw=1.2)
+    part.occluded = True
+    for i in range(10):
+        tr.update([part], 0.6 + 0.2 * i)
+    (t,) = tr.confirmed()
+    assert np.allclose(t.grasps[0].xy, [0.2, 0.1]) and t.age(2.4) < 0.01
+
+
 def test_cube_memory():
     s = Scene(9).cube(52, 0.2, 0.05)
     det = detector()

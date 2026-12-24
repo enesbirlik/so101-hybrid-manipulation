@@ -198,9 +198,10 @@ def lit_table(L, table, step=8):
         p = np.linalg.lstsq(np.vstack([A * s, reg]), np.r_[b * s[:, 0], np.zeros(6)], rcond=None)[0]
         e = (b - A @ p) / max(top, 1.0)
         W = np.where(e > 0, 1.0, np.exp(-(e / 0.05) ** 2))
-    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
-    out = basis(x, y).astype(np.float32) @ p.astype(np.float32)
-    return np.clip(out, 0.4 * top, 1.2 * top).astype(np.float32)
+    # smooth: worked out on a coarse grid (pixel centres of the enlargement) and enlarged
+    yy, xx = np.mgrid[0:(h + 15) // 16, 0:(w + 15) // 16] * 16.0 + 7.5
+    out = np.clip(basis(xx, yy) @ p, 0.4 * top, 1.2 * top).astype(np.float32)
+    return cv2.resize(out, (out.shape[1] * 16, out.shape[0] * 16), interpolation=cv2.INTER_LINEAR)[:h, :w]
 
 
 def orange_mask(bgr, margin_px=5):
@@ -472,7 +473,7 @@ def cube_corners(centre, yaw, edge):
     return U @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1.0]]) + centre
 
 
-def find_grasps(m, grid, reachable, obstacles, p, unknown=None, step_deg=12):
+def find_grasps(m, grid, reachable, obstacles, p, unknown=None, step_deg=15):
     """Best grasp of the fabric mask m and a clearly different second one -> [Grasp], best first.
     unknown: hidden behind the arm; an edge there is the arm's, not the fabric's, so it counts half."""
     k = 3                                   # search on a coarser grid
@@ -517,20 +518,6 @@ def find_grasps(m, grid, reachable, obstacles, p, unknown=None, step_deg=12):
         width = (lo + hi - 1) * cell
         centred = 1 - np.abs(lo - hi) / np.maximum(lo + hi, 1)
         fits = width <= p.jaw_open
-        # where the fingers land: next to the fabric, or for a pinch at the open jaws' ends
-        left, right = np.where(fits, lo, half).astype(int), np.where(fits, hi, half).astype(int)
-
-        def landing_on(img):
-            T = turned(img)
-            if not T.any():
-                return np.zeros_like(solid)
-            C = np.pad(np.cumsum(cv2.dilate(T, column).astype(np.int32), axis=1), ((0, 0), (1, 0)))
-
-            def count(i, j):
-                return np.take_along_axis(C, np.clip(j, 0, side), 1) - np.take_along_axis(C, np.clip(i, 0, side), 1)
-
-            return count(jj - left - fing, jj - left + 1) + count(jj + right, jj + right + fing) > 0
-
         far = np.hypot(A[0, 0] * jj + A[0, 1] * ii + A[0, 2] - centroid[0],
                        A[1, 0] * jj + A[1, 1] * ii + A[1, 2] - centroid[1])
         far = np.clip(far / (1.8 * extent), 0, 1)
@@ -542,8 +529,22 @@ def find_grasps(m, grid, reachable, obstacles, p, unknown=None, step_deg=12):
         s_pinch = (0.35 * np.clip(turned(depth, cv2.INTER_LINEAR) / max(float(depth.max()), 1e-6), 0, 1)
                    * (0.7 + 0.3 * centred) * np.clip(1.2 - 0.2 * width / p.jaw_open, 0.6, 1))
         s = np.where(fits, s_fit, s_pinch)
-        s[landing_on(U)] *= 0.5
-        s[~solid | landing_on(O) | (turned(reach) == 0)] = 0
+        s[~solid | (turned(reach) == 0)] = 0
+        # where the fingers land: next to the fabric, or for a pinch at the open jaws' ends
+        ci, cj = np.nonzero(s > 0.02)
+        left = np.where(fits, lo, half)[ci, cj].astype(int)
+        right = np.where(fits, hi, half)[ci, cj].astype(int)
+
+        def landing_on(img):
+            T = turned(img)
+            C = np.pad(np.cumsum(cv2.dilate(T, column).astype(np.int32), axis=1), ((0, 0), (1, 0)))
+
+            def count(i, j):
+                return C[ci, np.clip(j, 0, side)] - C[ci, np.clip(i, 0, side)]
+
+            return count(cj - left - fing, cj - left + 1) + count(cj + right, cj + right + fing) > 0
+
+        s[ci, cj] *= np.where(landing_on(O), 0.0, np.where(landing_on(U), 0.5, 1.0))
         for _ in range(3):
             i, j = np.unravel_index(np.argmax(s), s.shape)
             if s[i, j] <= 0.02:
@@ -586,6 +587,10 @@ class SockTrack:
         return max(0.0, t - self.last_seen)
 
     def update(self, sock, t, p):
+        if sock.occluded and not self.sock.occluded and _inside(self.sock.contour, sock.centroid):
+            self.last_seen, self.missed_since = t, None      # the arm covers a part of it: keep the full view's grasp
+            self.views += 1
+            return
         old, new = self.grasps[0], sock.grasps[0]
         moved = np.linalg.norm(sock.centroid - self.sock.centroid) > 0.03
         same = next((q for q in sock.grasps if np.linalg.norm(q.xy - old.xy) * 1000 < p.still_mm
