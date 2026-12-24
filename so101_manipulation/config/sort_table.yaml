@@ -1,0 +1,8 @@
+# Sorting: what to adapt to the table. Every parameter with its default and meaning is in PARAMS (sort_node.py);
+# the ones marked TBM there are guesses until the real arm has measured them.
+table_sort:
+  ros__parameters:
+    cube_zone_cm: [17.0, -14.0]       # base_link
+    sock_zone_cm: [10.0, 25.0]
+    object_offset_mm: [0.0, 0.0]      # the camera turned ~0.3 deg since its calibration: 3-7 mm may be needed here
+    hold_lead_deg: 1.5                # grip while carrying; raise it (<= 3.5) when socks fall out on the way

@@ -9,6 +9,7 @@ pipeline to a learned policy ([experiment plan](../docs/research/experiment-plan
 | Tree | Condition | State |
 |---|---|---|
 | `trees/pick_place_classic.xml` | C, classical only | runs end to end in the MuJoCo sim |
+| `trees/sort_table.xml` | cubes to one zone, socks to another, by camera and touch | runs end to end on the simulated servos with a fake table |
 | learned-only tree (ACT / SmolVLA leaf) | L | planned |
 | hybrid tree with a handover trigger | H | planned |
 
@@ -22,6 +23,10 @@ Each leaf wraps one ROS 2 interface of `so101_manipulation` and never blocks: it
 | `Overview` | service `/cube_pick_place/overview` | in `prefer`, `timeout_s`; out `cube_id`, `cube_count`, `cubes_json` |
 | `PickCube` | action `/pick_cube` | in `cube_id`, `timeout_s`; out `failed_phase`, `message` |
 | `PlaceCube` | action `/place_cube` | in `x_cm`, `y_cm` or `on_cube_id`, `timeout_s`; out `failed_phase`, `message` |
+| `LookTable` | action `/table_sort/look` | out `object_id`, `table_clear`, `holding`, `message` |
+| `PickObject` | action `/table_sort/pick` | in `object_id`; out `outcome`, `message` |
+| `PlaceObject` | action `/table_sort/place` | in `zone` (empty: by what it is); out `outcome`, `message` |
+| `CallTrigger` | any `std_srvs/Trigger` | in `service`, `timeout_s`; out `message` |
 
 `RosActionNode<ActionT>` in `include/so101_bt/ros_nodes.hpp` is the base for action leaves: a new
 action needs `setGoal()` and `onResult()` only.

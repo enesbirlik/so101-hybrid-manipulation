@@ -74,6 +74,9 @@ protected:
     opts.goal_response_callback = [this](typename GoalHandle::SharedPtr handle) {
         if (handle) {
           handle_ = handle;
+          if (halted_) {
+            client_->async_cancel_goal(handle);   // halted before the server had answered
+          }
         } else {
           rejected_ = true;
         }
@@ -120,11 +123,13 @@ private:
     handle_.reset();
     result_.reset();
     rejected_ = false;
+    halted_ = false;
     code_ = rclcpp_action::ResultCode::UNKNOWN;
   }
 
   void cancel()
   {
+    halted_ = true;
     if (handle_ && !result_) {
       client_->async_cancel_goal(handle_);
     }
@@ -136,6 +141,7 @@ private:
   typename GoalHandle::SharedPtr handle_;
   std::optional<std::shared_ptr<Result>> result_;
   bool rejected_ = false;
+  bool halted_ = false;
   rclcpp_action::ResultCode code_ = rclcpp_action::ResultCode::UNKNOWN;
   rclcpp::Time deadline_;
 };

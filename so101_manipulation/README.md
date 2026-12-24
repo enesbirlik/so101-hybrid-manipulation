@@ -217,6 +217,25 @@ so101_feel_train             # feature table, confusion tables, thresholds again
 
 The trained classifier is used by `so101_feel_collect` (`feel_train.load_model()`) only if it scores higher than the thresholds on objects it has not seen and is not wrong more often (at least 8 closes in 2 groups per label).
 
+## Sorting the table (`sort_node.py`)
+
+Node `table_sort`: takes what `/table_objects` lists one by one, feels it while closing, and puts cubes and socks into their zones. Misses are retried with another grasp, drops go back in the queue, and every object gets a bounded number of tries. The order of the steps is `so101_bt/trees/sort_table.xml`.
+
+```bash
+export ROS_DOMAIN_ID=53
+ros2 launch so101_bt sort_table.launch.py run:=true            # simulated servos, FAKE table: a miss, a drop, a wrong class, one that never holds
+ros2 launch so101_bt sort_table.launch.py mock:=false          # REAL ARM, dry: every motion 4 cm higher, jaws stay open
+so101_sort stop | state | summary [FILE] | list                # stop works in every phase; runs are in ~/so101_data/touch_sort/runs/*.jsonl
+```
+
+- **Ways:** MoveIt plans to joint goals between places (Pilz PTP; when that would collide the shortest of a few RRTConnect plans); the last centimetres are the straight lines of `grasp.py`. MoveIt only plans: the trajectories run through `Motion`, so cancel and drop watch act on them.
+- **Socks:** jaws at 55°, down until the table is felt or the command is `sock_press_mm` under it, 1.5 mm up, then `FeelClose`.
+- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must be seen in new images, and "it left its place" needs an image taken after the hand was away.
+- **Held:** at the floor of the close the averaged resting angle decides alone (empty jaws draw as much current there as a loose grip); above it angle or current. The torque limit stays low from the hover to the release.
+- **Camera against fingers:** the fingers decide from confidence `feel_trust` on; the log keeps both.
+- Parameters with their defaults: `PARAMS` in `sort_node.py`; `(TBM)` marks guesses that the real arm has to confirm.
+- `test/smoke_sort.py` stops a running mock stack in every phase and checks that nothing moves afterwards.
+
 ## Motion and safety
 
 - **Direct joint trajectories, not MoveIt, for every move.** MoveIt knows neither the table height nor the cubes, Pilz cannot plan the gripper, and the grasp needs constraints pick_ik does not express (gap midpoint, closing direction, roll limit). Straight joint-space moves timed from the largest joint change were reliable on this arm (2026-11-21), and direct goals make the contact stops (cancel → the controller holds) and the gripper preemption simple.
@@ -265,6 +284,9 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
 | `so101_manipulation/feel.py`, `feel_close.py` | what the jaws closed on, and the close that finds out (above) |
 | `so101_manipulation/feel_collect.py`, `feel_train.py` | `so101_feel_collect`, `so101_feel_train`: labelled closes, thresholds vs trained classifier |
+| `so101_manipulation/sort_node.py`, `sort_skills.py`, `sort_book.py`, `sort_log.py`, `sort_cli.py` | `table_sort`: actions, motions and feeling, decisions (no ROS), run log, `so101_sort` |
+| `so101_manipulation/moveit_client.py` | plans from move_group: planning scene, PTP, shortest RRTConnect |
+| `so101_manipulation/fake_sort_world.py` | FAKE table for the mock runs of the sorting task |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |
 | `so101_manipulation/kinematics.py` | FK from the URDF + `so101_kinematics.yaml`, mesh hulls, table clearance (no ROS) |

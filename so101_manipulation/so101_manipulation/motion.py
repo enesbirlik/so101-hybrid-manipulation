@@ -280,17 +280,17 @@ class Motion:
         return fut.result().result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
 
     def run(self, ctrl, points, speed=None, times=None, monitor=None, settle=True, bias=None,
-            through=False) -> MotionResult:
+            through=False, velocities=None) -> MotionResult:
         """Send and wait; `monitor(samples)` -> True stops the motion (goal canceled: the controller
         holds where the joints are). Raises Canceled when the action goal is canceled. `bias` (arm
-        only, from trim_arm) is added to every point."""
+        only, from trim_arm) is added to every point. `velocities`: as in send_async (a planned path)."""
         self.check_cancel()
         if bias is not None and ctrl == "arm":
             points = [clamp_arm(np.asarray(p, float) + bias, self.roll_limit) for p in points]
         if times is None:
             times = self.timed(ctrl, points, speed)
         t0 = time.monotonic()
-        gh = self.send_async(ctrl, points, times, through=through)
+        gh = self.send_async(ctrl, points, times, through=through, velocities=velocities)
         res_fut = gh.get_result_async()
         last = t0
         deadline = t0 + times[-1] + 10.0

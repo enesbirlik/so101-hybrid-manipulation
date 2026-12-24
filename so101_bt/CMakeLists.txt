@@ -13,7 +13,7 @@ find_package(behaviortree_cpp REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(so101_manipulation_interfaces REQUIRED)
 
-add_library(so101_bt_nodes src/ros_nodes.cpp)
+add_library(so101_bt_nodes src/ros_nodes.cpp src/sort_nodes.cpp)
 target_include_directories(so101_bt_nodes PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -33,7 +33,7 @@ install(TARGETS so101_bt_nodes so101_bt_run
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY trees DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY trees launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

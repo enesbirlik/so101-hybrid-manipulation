@@ -35,6 +35,9 @@ setup(
             "so101_feel_collect = so101_manipulation.feel_collect:main",
             "so101_feel_train = so101_manipulation.feel_train:main",
             "so101_bench = so101_manipulation.bench:main",
+            "table_sort = so101_manipulation.sort_node:main",
+            "fake_sort_world = so101_manipulation.fake_sort_world:main",
+            "so101_sort = so101_manipulation.sort_cli:main",
         ],
     },
 )
