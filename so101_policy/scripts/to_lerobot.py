@@ -7,6 +7,11 @@
 Only successful episodes are written (--all keeps failed ones too). Joint values are stored in degrees,
 in the order of session.json "joints". Cameras come from session.json, so a session recorded with a top
 camera gets an observation.images.top feature with no change here.
+
+--contact adds the servos' load [%] and current [mA] of every joint as one more feature (12 numbers), for
+sessions recorded since 2026-12-24. Its default name, observation.contact, is stored but NOT read by ACT, which only
+takes observation.state and observation.environment_state: use --contact-key observation.environment_state to
+train ACT on it. The robot side must then feed the same numbers.
 """
 
 import argparse
@@ -19,6 +24,23 @@ import numpy as np
 from PIL import Image
 
 
+def contact_array(fr, joints, path=""):
+    """[load % per joint, current mA per joint] per frame, float32. A NaN (no message yet, a dropped one) takes the last
+    value before it, at the start the first one after. None: a channel was never reported."""
+    if "load" not in fr or "current" not in fr:
+        raise SystemExit(f"{path}: no load / current (recorded before 2026-12-24): convert without --contact")
+    x = np.concatenate([np.asarray(fr["load"], float), 1000.0 * np.asarray(fr["current"], float)], axis=1)
+    if x.shape[1] != 2 * len(joints):
+        raise SystemExit(f"{path}: {x.shape[1]} contact values for {len(joints)} joints")
+    good = np.isfinite(x)
+    if not good.any(axis=0).all():
+        return None
+    k = np.where(good, np.arange(len(x))[:, None], -1)
+    k = np.maximum.accumulate(k, axis=0)
+    k = np.where(k < 0, good.argmax(axis=0), k)
+    return np.take_along_axis(x, k, axis=0).astype(np.float32)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("session", nargs="+", help="raw session folder(s), same cameras and fps")
@@ -26,6 +48,8 @@ def main():
     ap.add_argument("--repo-id", default="local/so101_cube")
     ap.add_argument("--all", action="store_true", help="also write failed episodes")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--contact", action="store_true", help="add load and current of every joint as a feature")
+    ap.add_argument("--contact-key", default="observation.contact", help="its name (see above)")
     a = ap.parse_args()
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -42,6 +66,11 @@ def main():
         "observation.state": {"dtype": "float32", "shape": (len(joints),), "names": names},
         "action": {"dtype": "float32", "shape": (len(joints),), "names": names},
     }
+    if a.contact:
+        if a.contact_key in features or not a.contact_key.startswith("observation."):
+            raise SystemExit("--contact-key must be a new observation.* name")
+        features[a.contact_key] = {"dtype": "float32", "shape": (2 * len(joints),),
+                                   "names": [f"{j}.load" for j in joints] + [f"{j}.current" for j in joints]}
     for c in cams:
         features[f"observation.images.{c}"] = {"dtype": "video", "shape": (*shape[c], 3),
                                                "names": ["height", "width", "channels"]}
@@ -68,10 +97,17 @@ def main():
                 print(f"{ep}: NaN joint values, skipped")
                 skipped += 1
                 continue
+            contact = contact_array(fr, joints, ep) if a.contact else None
+            if a.contact and contact is None:
+                print(f"{ep}: a joint without load or current, skipped")
+                skipped += 1
+                continue
             for k in range(len(state)):
                 frame = {"observation.state": state[k].astype(np.float32),
                          "action": action[k].astype(np.float32),
                          "task": meta.get("task", cfg["task"])}
+                if contact is not None:
+                    frame[a.contact_key] = contact[k]
                 for c in cams:
                     frame[f"observation.images.{c}"] = np.asarray(
                         Image.open(os.path.join(ep, "images", c, f"{k:05d}.jpg")).convert("RGB"))
