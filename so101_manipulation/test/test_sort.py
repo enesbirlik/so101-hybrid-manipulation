@@ -24,7 +24,7 @@ def book(**kw):
 def camera(tb, t0, t1, objects, delay=1.0, dt=0.25, listed=()):
     """Images from t0 to t1, each arriving `delay` later; `listed`: repeated from earlier (hidden things)."""
     for t in np.arange(t0, t1, dt):
-        tb.update(t + delay, [seen(i, x, y, t, score=0.4) for i, x, y in objects] + list(listed))
+        tb.update(t + delay, t, [seen(i, x, y, t, score=0.4) for i, x, y in objects] + list(listed))
     return tb
 
 
@@ -40,14 +40,14 @@ def test_seen_means_in_new_images():
 def test_a_repeated_message_is_one_sighting():
     tb = sb.ObjectTable()
     for k in range(5):
-        tb.update(1.0 + 0.2 * k, [seen("sock_1", 20, 0, 0.9)])
+        tb.update(1.0 + 0.2 * k, 0.9, [seen("sock_1", 20, 0, 0.9)])
     assert set(tb.look(0.5)[1]) == {"sock_1"}
 
 
 def test_rolling_cube_is_not_settled():
     tb = sb.ObjectTable()
     for k in range(6):
-        tb.update(0.2 * k, [seen("cube_1", 20 + 2 * k, 0, 0.2 * k)])
+        tb.update(0.2 * k, 0.2 * k, [seen("cube_1", 20 + 2 * k, 0, 0.2 * k)])
     assert tb.look(-1.0)[0] == {} and tb.look(-1.0)[1]["cube_1"].xy[0] == pytest.approx(0.30)
 
 
@@ -71,12 +71,44 @@ def test_listed_is_not_there():
     assert tb.left_place("sock_1", SPOT, 2.0, 9.0) == sb.UNKNOWN            # the camera has gone quiet
 
 
-def test_empty_messages_count_only_after_the_longest_delay():
-    tb = camera(sb.ObjectTable(delay_s=1.5), 0.0, 1.0, [("sock_1", 20, 0)])
-    tb.update(3.0, [])
-    assert tb.left_place("sock_1", SPOT, 1.4, 3.0) == sb.UNKNOWN
-    tb.update(3.4, [])
-    assert tb.left_place("sock_1", SPOT, 1.4, 3.4) == sb.LEFT
+def test_an_empty_message_needs_a_new_image():
+    tb = camera(sb.ObjectTable(), 0.0, 1.0, [("sock_1", 20, 0)])
+    for t in np.arange(1.8, 6.0, 0.2):                                      # the detector is stuck: the same picture again and again
+        tb.update(t, 0.75, [])
+    assert tb.clock < 1.0 and tb.left_place("sock_1", SPOT, 1.4, 6.0) == sb.UNKNOWN
+    tb.update(6.0, 5.0, [])
+    assert tb.clock == 5.0 and tb.left_place("sock_1", SPOT, 1.4, 6.0) == sb.LEFT
+
+
+def at_hover(tb, now, since=2.0, moved=0.012, age=15.0, name="cube_1"):
+    return tb.still_at(name, SPOT, since, now, age, moved)[0]
+
+
+def test_still_there_by_a_new_image():
+    tb = camera(sb.ObjectTable(), 0.0, 3.0, [("cube_1", 20.3, 0)])
+    assert at_hover(tb, 3.8) is True
+    assert at_hover(camera(sb.ObjectTable(), 0.0, 3.0, [("cube_1", 22, 0)]), 3.8) is False
+
+
+def test_still_there_behind_the_hand():
+    last = seen("cube_1", 20, 0, 1.0)
+    tb = camera(sb.ObjectTable(), 0.0, 1.1, [("cube_1", 20, 0)])
+    camera(tb, 1.25, 2.1, [], listed=[last])
+    assert at_hover(tb, 2.9) is None                       # in no new image: hidden, or taken away a moment ago?
+    camera(tb, 2.1, 3.0, [], listed=[last])
+    assert at_hover(tb, 3.8) is True                       # the detector would have dropped it by now
+    assert at_hover(tb, 3.8, age=2.0) is False             # too long ago
+    assert at_hover(tb, 9.0) is None                       # camera quiet
+    camera(tb, 3.0, 3.3, [])
+    assert at_hover(tb, 4.1) is False                      # gone
+
+
+def test_the_two_grasps_of_a_sock_may_change_places():
+    tb = sb.ObjectTable()
+    d = sock("sock_1", 24, 0)
+    d.t, d.second = 3.0, (np.array(SPOT), 0.5)
+    tb.update(4.0, 3.0, [d])
+    assert at_hover(tb, 4.0, moved=0.03, name="sock_1") is True
 
 
 # --- what next -------------------------------------------------------------------------------------

@@ -51,26 +51,25 @@ class Seen:
 class ObjectTable:
     """What the camera has said, by the time of its images (Seen.t), not of its messages: a pose can be a second old
     when it arrives, and a hidden object is repeated for up to 30 s with the stamp of its last sighting. So "listed"
-    is not "there", and nothing is known about the table after `clock`, the newest image that is known to be in."""
+    is not "there", and nothing is known about the table after `clock`, the time of the newest image that was looked at."""
 
-    def __init__(self, min_score=0.2, delay_s=1.5, min_images=2):
-        self.min_score, self.delay_s, self.min_images = min_score, delay_s, min_images
+    LOST_S = 1.0        # perception drops what it does not see in plain view for this long (TrackParams.lost_s)
+
+    def __init__(self, min_score=0.2, min_images=2):
+        self.min_score, self.min_images = min_score, min_images
         self.tracks: dict[str, deque] = {}    # id -> its sightings, one per image
         self.listed: dict[str, float] = {}    # id -> receive time of the last message that had it
         self.last_message = self.clock = -math.inf
 
-    def update(self, t, detections):
-        """One message, received at `t`. detections: iterable of Seen. An empty one says nothing about the age of
-        its image: then `delay_s` is assumed, the longest delay."""
+    def update(self, t, image_t, detections):
+        """One message, received at `t`, about the image taken at `image_t`. detections: iterable of Seen."""
         self.last_message = t
-        newest = t - self.delay_s
         for d in detections:
             q = self.tracks.setdefault(d.id, deque(maxlen=60))
             if not q or d.t > q[-1].t + 1e-3:
                 q.append(d)
             self.listed[d.id] = t
-            newest = max(newest, d.t)
-        self.clock = max(self.clock, newest)
+        self.clock = max(self.clock, image_t)
         for k in [k for k, seen in self.listed.items() if t - seen > 5.0]:
             del self.listed[k], self.tracks[k]
 
@@ -94,6 +93,28 @@ class ObjectTable:
             settled = len(obs) >= self.min_images and np.max(np.linalg.norm(P[:, :2] - c[:2], axis=1)) <= max_spread
             (seen if settled else unsettled)[k] = replace(obs[-1], xyz=c if settled else obs[-1].xyz)
         return seen, unsettled, hidden
+
+    def still_at(self, obj_id, spot, since, now, max_age_s, moved_m) -> tuple:
+        """(True | False | None = cannot tell yet, why): does the object still lie at `spot`, with the hand over it
+        since `since`? By an image from after that; when the hand hides the object, by the last one that showed it,
+        if that is not older than max_age_s."""
+        if now - self.last_message > 1.0:
+            return None, "the camera has gone quiet"
+        if self.listed.get(obj_id, -math.inf) < self.last_message:
+            return False, "it is gone"
+        last = self.tracks[obj_id][-1]
+        # the best grasp of a sock may change places with the second: one of them has to be where it was
+        off = min(float(np.linalg.norm(np.asarray(xy)[:2] - np.asarray(spot, float)[:2]))
+                  for xy in [last.xy] + ([last.second[0]] if last.second is not None else []))
+        if off > moved_m:
+            return False, f"it moved {off * 1000:.0f} mm"
+        if last.t > since:
+            return True, f"seen there {now - last.t:.1f} s ago"
+        if self.clock < max(since, last.t + self.LOST_S) + 0.3:
+            return None, "no new image yet"
+        if now - last.t > max_age_s:                          # listed all the same: the hand hides it
+            return False, f"last seen {now - last.t:.0f} s ago"
+        return True, f"behind the hand, seen there {now - last.t:.1f} s ago"
 
     def left_place(self, obj_id, spot, since, now, moved_m=0.04) -> str:
         """Has the object left `spot`? Judged by images taken after `since` (the hand was away from the spot)."""
@@ -119,6 +140,7 @@ class History:
     used: list = field(default_factory=list)   # names of the grasp variants tried
     felt: str = ""                             # what the fingers said ("" = nothing yet)
     skipped: str = ""                          # why it was given up
+    unsettled: int = 0                         # looks in a row in which it did not lie still
 
 
 class SortBook:

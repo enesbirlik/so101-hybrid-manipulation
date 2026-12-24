@@ -18,7 +18,7 @@ MODEL = ArmModel()
 
 
 def skills(**kw):
-    p = SimpleNamespace(**{**{k: v[0] for k, v in PARAMS.items()}, **kw})
+    p = SimpleNamespace(**{**{k: v[0] for k, v in PARAMS.items()}, "dry": False, **kw})
     motion = SimpleNamespace(roll_limit=math.pi / 2, check_cancel=lambda: None, q_arm=lambda: np.radians([0, -74.3, 41.4, 90.0, -85.0]), grip=lambda: 0.5)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(sk, "RosGripper", lambda *_: None)
@@ -76,7 +76,7 @@ def test_dry_keeps_the_hand_high():
         plan, _ = arm.plan_pick(obj(kind, 21, 3, 20), kind, [], {})
         assert lowest(plan, arm, plan.open_deg) >= 1000 * arm.p.dry_height - 2
     held = {"kind": "sock", "command_deg": 55.0, "open_deg": 55.0, "size": np.array([0.09, 0.06, 0.035]), "grasp_h": 0.005}
-    plan, _, _ = arm.plan_place(held, [(np.array([0.10, 0.25]), True)], {}, lambda xy: 0.0)
+    plan, _, _ = arm.plan_place(held, [(np.array([0.09, 0.215]), True)], {}, lambda xy: 0.0)
     assert lowest(plan, arm, 55.0) >= 1000 * arm.p.dry_height - 2
 
 
@@ -86,7 +86,7 @@ def test_out_of_reach_is_said_so(arm):
     assert e.value.outcome == "unreachable"
 
 
-@pytest.mark.parametrize("kind, xy", [("cube", (17, -14)), ("sock", (10, 25))])
+@pytest.mark.parametrize("kind, xy", [("cube", (17, -14)), ("sock", (9, 21.5))])
 def test_zone_centres_can_be_reached(arm, kind, xy):
     held = {"kind": kind, "command_deg": 8.0, "open_deg": 30.0, "size": np.array([0.03, 0.03, 0.03]), "grasp_h": 0.011}
     plan, _, free = arm.plan_place(held, [(np.array(xy) / 100, True)], {}, lambda xy: 0.0)
