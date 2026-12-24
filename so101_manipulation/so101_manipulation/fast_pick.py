@@ -138,12 +138,14 @@ def main():
     from trajectory_msgs.msg import JointTrajectoryPoint
     from vision_msgs.msg import Detection3DArray
 
+    from so101_manipulation.arm_owner import ArmOwner
     from so101_manipulation.cube_tracker import cube_topics
     from so101_manipulation.grasp import GraspPlanner
     from so101_manipulation.kinematics import ArmModel
 
     rclpy.init()
     n = rclpy.create_node("so101_fast_pick")
+    owner = ArmOwner(n)
     det, state, grip, node_state = {}, {}, {}, {}
 
     raw = {}
@@ -325,7 +327,7 @@ def main():
         print(f"OK | {len(points)} points | largest error {worst:.2f} deg | saved {BIAS_FILE}", flush=True)
         return {"calibrated": len(points)}
 
-    out = dict(cube=cube, target_cm=[a.x, a.y], scale=S)
+    out, refused = dict(cube=cube, target_cm=[a.x, a.y], scale=S), True
     try:
         if not (arm.wait_for_server(5.0) and grp.wait_for_server(5.0)):
             raise SystemExit("trajectory controllers not available (is the stack running?)")
@@ -342,6 +344,9 @@ def main():
             # the camera sees a held cube as if it stood on the table: going for it opened the jaws
             # and dropped it (2026-12-11)
             raise SystemExit(f"the pick node holds {held}: place it first")
+        if taken := owner.taken_after_discovery():
+            raise SystemExit(f"{taken}: not moving the arm")
+        refused = False
         if a.calibrate:
             out.update(calibrate(), ok=True)
             return
@@ -507,7 +512,8 @@ def main():
             if seen is not None:
                 out["placed_seen_cm"] = [round(float(v) * 100, 1) for v in seen[0]]
     finally:
-        tq.publish(Float64MultiArray(data=[1000.0]))
+        if not refused:      # else the jaws may hold something for the node that has the arm: its low limit stays
+            tq.publish(Float64MultiArray(data=[1000.0]))
         if "ok" in out and not out.get("calibrated"):
             print(("OK" if out["ok"] else "MISS") + " | " +
                   " | ".join(f"{k} {v:.2f}s" for k, v in out.get("steps", [])) +

@@ -36,6 +36,7 @@ from std_srvs.srv import Trigger
 from so101_manipulation_interfaces.action import PickCube, PlaceCube
 
 from . import soft_grasp as sg
+from .arm_owner import ArmOwner
 from .cube_tracker import FrameClock, cube_key, edge_across, make_cube_tracker, stack_surface
 from .kinematics import ARM, within_limits
 from .grasp import (WEIGHT_TILTED, contact_watch, GraspPlanner, aim_view_pose, camera_pose, default_views, load_fisheye,
@@ -298,6 +299,7 @@ class PickPlaceNode(Node):
         self.footprint = cl.HandFootprint(self.model)
         self.min_open_deg = self.min_open_for(self.sg)
         self.busy = threading.Lock()
+        self.arm_owner = ArmOwner(self)
         self.status = {"state": "idle", "action": "", "cube": "", "phase": "", "held": None, "holding": None,
                        "last": None, "dropped": None}
         self.drop_watch = sg.DropWatch(p.drop_confirm_s)
@@ -447,6 +449,9 @@ class PickPlaceNode(Node):
     def on_goal(self, _goal):
         if self.busy.locked():
             self.get_logger().warn("goal rejected: another pick/place is running")
+            return GoalResponse.REJECT
+        if taken := self.arm_owner.taken():
+            self.get_logger().warn(f"goal rejected: {taken}")
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
@@ -1500,6 +1505,9 @@ class PickPlaceNode(Node):
     # --- open gripper service ---------------------------------------------------------------------
 
     def on_open_gripper(self, _req, resp):
+        if taken := self.arm_owner.taken():
+            resp.success, resp.message = False, taken
+            return resp
         if not self.busy.acquire(blocking=False):
             resp.success, resp.message = False, "busy with a pick/place goal"
             return resp
@@ -1537,6 +1545,9 @@ class PickPlaceNode(Node):
 
     def on_overview(self, _req, resp):
         """Move to the overview pose(s), look, answer with the cubes seen (JSON in resp.message)."""
+        if taken := self.arm_owner.taken():
+            resp.success, resp.message = False, json.dumps({"error": taken, "cubes": []})
+            return resp
         if not self.busy.acquire(blocking=False):
             resp.success, resp.message = False, json.dumps({"error": "busy with a pick/place goal", "cubes": []})
             return resp
