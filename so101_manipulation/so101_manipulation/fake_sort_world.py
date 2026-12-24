@@ -14,6 +14,7 @@ Parameter `scenario`: JSON list of objects {id, truth, x, y (cm), yaw (deg)} wit
   "miss": [dx, dy] cm        the camera has it this far off until the first try is over
   "drop_cm": d               the first time, it falls out after this much of the way
   "never": true              it always slips out of the jaws
+  "shift_cm": [dx, dy]       somebody moves it this far as soon as the arm sets out for it, once
   "thin": true               a sock of two layers: the jaws rest only ~1.1 deg above their floor (2026-12-24)
 
 It refuses to run on ROS domain 0: the real arm lives there and would go for objects that do not exist."""
@@ -38,7 +39,7 @@ SIZE = {"cube": (0.03, 0.03, 0.03), "sock": (0.106, 0.178, 0.025)}      # the so
 SCORE = {"cube": 0.4, "sock": 0.85}                                      # and their usual scores
 # where the things lay on 2026-12-24, with one fault each
 SCENARIO = [
-    {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [2.0, 2.5]},
+    {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [-2.0, 2.5]},
     {"id": "sock_1", "truth": "sock", "x": 19.1, "y": -8.0, "yaw": 75, "drop_cm": 5, "thin": True},
     {"id": "cube_9", "truth": "sock", "x": 17.2, "y": 9.8, "yaw": -60, "class": "cube"},
     {"id": "cube_52", "truth": "cube", "x": 18.5, "y": 0.6, "yaw": 3, "never": True},
@@ -55,6 +56,7 @@ class Thing:
         self.miss = np.array(d.get("miss", [0, 0]), float) / 100
         self.drop_m, self.never = d.get("drop_cm", 0) / 100, bool(d.get("never"))
         # jaw angle at which it is touched: gap = 13 mm + 1.35 mm/deg. A bunched sock is ~45 mm thick
+        self.shift = np.array(d.get("shift_cm", [0, 0]), float) / 100
         self.thin = bool(d.get("thin"))
         self.contact = -7.4 if self.thin else ((30.0 if self.truth == "cube" else 45.0) - 13.0) / 1.35
         self.seen, self.last, self.gone_at = None, None, None      # (pose at) and time of the last image it was in
@@ -82,6 +84,7 @@ class FakeSortWorld(Node):
         self.pub = self.create_publisher(Detection3DArray, "/table_objects", 10)
         self.block = self.create_publisher(JointState, "/sim/blocked", 10)
         self.delay_s = float(self.declare_parameter("delay_s", 1.0).value)
+        self.looked_at = 0.0
         self.images, self.commands, self.socks = deque(), deque(maxlen=5), 10
         self.create_timer(0.25, self.take_image)
         self.create_timer(0.2, self.publish)
@@ -101,6 +104,10 @@ class FakeSortWorld(Node):
         _, fixed, moving = self.model.tips(self.q, d[GRIPPER])
         self.mid, tip = (fixed + moving) / 2, fixed[2] - self.model.table_z
         out = JointState()
+        for t in self.things:
+            if t.shift.any() and np.linalg.norm(self.mid[:2] - t.xy) < 0.14:
+                self.get_logger().info(f"[fake] {t.id} is moved")
+                t.xy, t.shift = t.xy + t.shift, np.zeros(2)
         if self.held is not None:
             self.hold(tip)
         elif tip < 0.03:
@@ -191,6 +198,7 @@ class FakeSortWorld(Node):
         s = now.nanoseconds * 1e-9
         while self.images and s - self.images[0][0] >= self.delay_s:
             taken, seen = self.images.popleft()
+            self.looked_at = taken
             for t in self.things:
                 if t not in seen:
                     t.gone_at = t.gone_at or taken
@@ -201,7 +209,8 @@ class FakeSortWorld(Node):
                     if seen[t] is not None:
                         t.seen, t.last, t.name = seen[t], taken, t.id
         msg = Detection3DArray()
-        msg.header.frame_id, msg.header.stamp = "base_link", now.to_msg()
+        msg.header.frame_id = "base_link"
+        msg.header.stamp.sec, msg.header.stamp.nanosec = int(self.looked_at), int((self.looked_at % 1) * 1e9)
         for t in self.things:
             if t.seen is None or s - t.last > 30.0:
                 continue

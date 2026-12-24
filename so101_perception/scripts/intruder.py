@@ -37,30 +37,21 @@ class WatchParams:
 
 
 class IntruderWatch:
-    WIDTH = 640
-
     def __init__(self, calibration, params=None, table=None, table_z=0.0, reference=None):
         self.w = params or WatchParams()
         table = replace(table or to.Params(), skin_cm2=self.w.skin_cm2)
-        self.det = to.TableObjectDetector(calibration, None, table, table_z, mm=2.0)
+        self.det = to.TableObjectDetector(calibration, None, table, table_z, width=640)
         self.set_reference(reference)
         self.past, self.last_true, self.reason, self.why = deque(), None, "", ""
 
     def set_reference(self, bgr):
-        self.det.set_reference(None if bgr is None else self.fit(bgr))
-
-    def fit(self, bgr):
-        """The image at the size looked at; det.camera is ready for silhouettes of that size."""
-        if bgr.shape[1] != self.WIDTH:
-            bgr = cv2.resize(bgr, (self.WIDTH, round(bgr.shape[0] * self.WIDTH / bgr.shape[1])), interpolation=cv2.INTER_AREA)
-        self.det.prepare(bgr.shape)
-        return bgr
+        self.det.set_reference(None if bgr is None else self.det.fit(bgr))
 
     # -- one image -----------------------------------------------------------------------
     def update(self, bgr, t, arm=None, hand=None):
-        """bgr: any size, looked at WIDTH wide; arm, hand: silhouettes at that size (None: colour only).
+        """bgr: any size, looked at 640 wide; arm, hand: silhouettes at that size (None: colour only).
         -> bool; self.reason says why ("" when nobody is there)."""
-        bgr = self.fit(bgr)
+        bgr = self.det.fit(bgr)
         self.reason = self._look(bgr, t, arm, hand)
         if self.reason:
             self.last_true, self.why = t, self.reason
@@ -73,7 +64,7 @@ class IntruderWatch:
         det, w = self.det, self.w
         g, p = det.grid, det.p
         cell = (g.step * 100) ** 2
-        robot = to.orange_mask(bgr, 3)
+        robot = to.orange_mask(bgr)
         if arm is not None:
             robot |= arm
         b = det.blobs(bgr, robot, np.zeros(det.size, np.uint8))        # cubes are left in: a hand may take one

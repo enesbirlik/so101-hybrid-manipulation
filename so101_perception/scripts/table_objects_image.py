@@ -97,7 +97,7 @@ def main():
         from arm_mask import ArmModel
         urdf = xacro.process_file(os.path.join(get_package_share_directory("so101_description"), "urdf", "so101.urdf.xacro"))
         q = dict(zip(JOINTS, np.radians([float(v) for v in a.joints.split(",")])))
-        arm = ArmModel(urdf.toxml()).mask(q, to.Camera.from_calibration(calib, img.shape[1]), img.shape, margin_px=8)
+        arm = ArmModel(urdf.toxml()).mask(q, det.camera, det.fit(img).shape, margin_px=4)
     r = det.detect(img, arm=arm)
     for e in r.cubes:
         print(f"cube_{e.cube}: x {e.centre[0] * 100:.1f} y {e.centre[1] * 100:.1f} z {e.centre[2] * 100:.1f} cm, "

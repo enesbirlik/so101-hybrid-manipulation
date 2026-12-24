@@ -4,15 +4,20 @@
 Subscribes  top_camera/image_full/compressed   1280x720 frames (published while subscribed)
             joint_states, robot_description    to cut the arm out of the image; without them only its colour
 Publishes   table_objects                      vision_msgs/Detection3DArray in base_link, publish_hz
+                                               and after every image looked at
             table_objects/intruder             std_msgs/Bool, publish_hz and at every change: somebody reaches into
                                                the work area (intruder.py), held for hold_s
             table_objects/compressed           annotated image, only while subscribed
 Service     capture_table_reference            std_srvs/Trigger: the table is empty now, remember it
                                                (median of the last images -> reference_image)
 
+The array's header.stamp is the time of the newest image that went through the detector (0: none yet), not of the
+message: messages repeat the last picture, and an empty one without a new stamp says nothing about the table.
+
 One Detection3D per object:
     id                              "sock_<n>" (stable while the sock is tracked) or "cube_<tag id>"
-    header.stamp                    the last image it was seen in
+    header.stamp                    the image this pose was found in. Equal to the array's stamp: seen in the newest
+                                    image. Older: only REMEMBERED (see below), do not go there because it is listed
     results[0].hypothesis           class_id "sock" | "cube", score 0..1
     results[0].pose.pose            same as bbox.center
     results[1]                      socks only, when there is one: a second-best grasp, same class_id, with a
@@ -20,8 +25,11 @@ One Detection3D per object:
     bbox.center                     sock: grasp point, yaw = closing direction of the jaws, in [-90, 90) deg
                                     cube: centre and yaw
     bbox.size                       sock: extent along the closing direction, across it, height (a guess)
-A sock behind the arm keeps its last pose while its score halves every half_life_s; one that is gone from
-plain view is dropped after lost_s. A sock touching the hand's outline may be held: its score is halved.
+A sock behind the arm keeps its last pose AND the stamp of that image, while its score halves every half_life_s.
+The same when it is seen only in part, or as one heap with something that was not there before (another sock, a
+hand, a sleeve): fabric is there, but nobody knows that it is the sock, or that the grasp is free. A heap that
+stays for merged_s with nobody at the table is taken as it is, with a new grasp and a new stamp. A sock that is
+gone from plain view is dropped after lost_s. A sock touching the hand's outline may be held: its score is halved.
 
 table_objects/intruder: true is "stop". It is also true while there is no image younger than image_age_s: not
 seeing is not the same as clear. Subscribers must treat a missing or old message as true. While it is true no
@@ -39,6 +47,7 @@ import numpy as np
 import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from builtin_interfaces.msg import Time
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -80,7 +89,7 @@ class TableObjectsNode(Node):
         image_topic = dp("image_topic", "top_camera/image_full/compressed")
         self.frame = dp("target_frame", "base_link")
         self.max_hz = float(dp("max_detect_hz", 4.0))
-        self.arm_margin_px = int(dp("arm_margin_px", 8))
+        self.arm_margin_px = int(dp("arm_margin_px", 8))          # at 1280 wide
         self.joint_age_s = float(dp("joint_age_s", 0.3))       # older joint angles do not place the arm
         params = to.Params(**{f.name: f.type(dp(f.name, f.default)) for f in fields(to.Params)})
         track = to.TrackParams(**{f.name: f.type(dp(f.name, f.default)) for f in fields(to.TrackParams)})
@@ -96,6 +105,8 @@ class TableObjectsNode(Node):
         self.lock = threading.Lock()                           # trackers, joints, frames
         self.arm, self.joints = None, deque(maxlen=400)
         self.new_reference, self.new_watch_reference = None, None
+        self.looked_t = None
+        self.looked_at = Time()                                # stamp of the newest image that was detected on
         self.frames, self.last_run = deque(maxlen=5), 0.0
         self.last_watch, self.watched, self.intruder = 0.0, None, None
 
@@ -142,7 +153,7 @@ class TableObjectsNode(Node):
         with self.lock:
             self.joints.append((t, dict(zip(msg.name, msg.position))))
 
-    def arm_masks(self, t, shape, camera, margin_px):
+    def arm_masks(self, t, det):
         """Silhouettes of the arm and of the hand around the time of the image, or None, None."""
         if self.arm is None:
             return None, None
@@ -154,10 +165,11 @@ class TableObjectsNode(Node):
             return None, None
         # the frame is stamped after it was taken: where the arm was shortly before counts too
         picks = [min(near, key=lambda n: n[0])[1], max(near, key=lambda n: (n[0] <= 0.12, n[0]))[1]]
-        arm, hand = np.zeros(shape[:2], np.uint8), np.zeros(shape[:2], np.uint8)
+        margin = round(self.arm_margin_px * det.size[1] / 1280)
+        arm, hand = np.zeros(det.size, np.uint8), np.zeros(det.size, np.uint8)
         for q in picks:
-            arm |= self.arm.mask(q, camera, shape, margin_px)
-            hand |= self.arm.mask(q, camera, shape, margin_px, HAND_LINKS)
+            arm |= self.arm.mask(q, det.camera, det.size, margin)
+            hand |= self.arm.mask(q, det.camera, det.size, margin, HAND_LINKS)
         return arm, hand
 
     # -- images --------------------------------------------------------------------------
@@ -177,8 +189,8 @@ class TableObjectsNode(Node):
                 self.new_reference = None
             known = [(tr.centre, tr.yaw, cd.geometry_of(self.det.geometry, k).edge) for k, tr, _ in self.cubes.items(t)]
         try:
-            self.det.prepare(img.shape)
-            arm, hand = self.arm_masks(t, img.shape, self.det.camera, self.arm_margin_px)
+            self.det.fit(img)                                  # its camera is needed for the silhouettes
+            arm, hand = self.arm_masks(t, self.det)
             r = self.det.detect(img, arm, hand, known)
         except Exception as e:  # one bad image must not take the detector down
             self.get_logger().warn(f"detection failed on this image: {type(e).__name__}: {e}", throttle_duration_sec=5.0)
@@ -187,7 +199,9 @@ class TableObjectsNode(Node):
         with self.lock:
             self.socks.update(r.socks, t, hidden, intruder=self.intruder_now())
             self.cubes.update(r.cubes, t, hidden)
+            self.looked_at, self.looked_t = msg.header.stamp, t
             tracked = [(f"sock_{tr.k}", tr.sock, tr.grasps, self.socks.score(tr, t)) for tr in self.socks.confirmed()]
+        self.publish()                                         # do not wait for the timer
         if self.pub_image.get_subscription_count():
             jpg = cv2.imencode(".jpg", to.draw(img, self.det, r, tracked), [cv2.IMWRITE_JPEG_QUALITY, 80])[1]
             self.pub_image.publish(CompressedImage(header=msg.header, format="jpeg", data=jpg.tobytes()))
@@ -207,8 +221,8 @@ class TableObjectsNode(Node):
         try:
             if ref is not None:
                 self.watch.set_reference(ref)
-            img = self.watch.fit(img)
-            arm, hand = self.arm_masks(t, img.shape, self.watch.det.camera, self.arm_margin_px // 2)
+            img = self.watch.det.fit(img)
+            arm, hand = self.arm_masks(t, self.watch.det)
             self.watch.update(img, t, arm, hand)
         except Exception as e:  # not looked at: image_age_s makes it an intruder
             self.get_logger().error(f"looking for people failed: {type(e).__name__}: {e}", throttle_duration_sec=5.0)
@@ -256,9 +270,10 @@ class TableObjectsNode(Node):
         now = self.get_clock().now()
         t = now.nanoseconds * 1e-9
         arr = Detection3DArray()
-        arr.header.frame_id, arr.header.stamp = self.frame, now.to_msg()
+        arr.header.frame_id = self.frame
         with self.lock:
             self.publish_intruder()
+            arr.header.stamp = self.looked_at
             socks = [(tr, self.socks.score(tr, t)) for tr in self.socks.confirmed() if tr.age(t) <= self.socks.p.hold_s]
             cubes = [c for c in self.cubes.items(t) if c[1].age(t) <= self.cubes.p.hold_s]
         p = self.det.p
@@ -288,7 +303,10 @@ class TableObjectsNode(Node):
     def detection(self, name, stamp):
         d = Detection3D(id=name)
         d.header.frame_id = self.frame
-        d.header.stamp.sec, d.header.stamp.nanosec = int(stamp), int((stamp - int(stamp)) * 1e9)
+        if stamp == self.looked_t:                             # exactly the array's stamp, not rounded
+            d.header.stamp = self.looked_at
+        else:
+            d.header.stamp.sec, d.header.stamp.nanosec = int(stamp), int((stamp - int(stamp)) * 1e9)
         return d
 
 
