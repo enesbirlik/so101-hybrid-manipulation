@@ -147,7 +147,8 @@ class Bench:
         self.watch = PolicyWatch()
         self.ex = MultiThreadedExecutor(num_threads=4)
         self.ex.add_node(self.node)
-        threading.Thread(target=self.ex.spin, daemon=True).start()
+        self.spin = threading.Thread(target=self.ex.spin, daemon=True)
+        self.spin.start()
         self.runner.wait_ready()
         self.trk, self.tracking = [], False
 
@@ -194,6 +195,7 @@ class Bench:
     def close(self):
         import rclpy
         self.ex.shutdown()
+        self.spin.join(timeout=3)
         self.node.destroy_node()
         rclpy.try_shutdown()
 
