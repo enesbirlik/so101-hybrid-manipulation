@@ -1,0 +1,18 @@
+# Sorting: carry the held object to a free point of its zone and let go.
+# Phases (feedback.phase): setup, plan, carry, confirm, descend, release, retreat.
+
+# Goal
+string zone               # "cube" or "sock"; empty: the zone of the held object's label
+---
+# Result
+bool success              # put down, and the camera saw that it had left its old place
+string message
+string outcome            # sorted, dry, dropped, unconfirmed, place_failed, canceled, error
+string failed_phase
+bool dropped              # fell out of the jaws on the way
+geometry_msgs/Point placed_position   # base_link
+---
+# Feedback
+string phase
+string detail
+float32 gripper_deg

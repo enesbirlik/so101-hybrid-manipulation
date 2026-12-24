@@ -1,0 +1,19 @@
+# Sorting: pick one object of /table_objects, feel what it is, lift it.
+# Phases (feedback.phase): setup, plan, approach, descend, grasp, lift, retreat.
+
+# Goal
+string object_id          # track id from /table_objects, e.g. "sock_1", "cube_53"
+---
+# Result
+bool success              # held after the lift
+string message
+string outcome            # held, dry, miss, contact, lost_in_lift, unreachable, canceled, error
+string failed_phase       # empty on success
+string label              # what it goes by from now on: "cube" or "sock"
+float32 confidence        # of the feel, 0..1
+bool contradiction        # the fingers overruled the camera
+---
+# Feedback
+string phase
+string detail
+float32 gripper_deg
