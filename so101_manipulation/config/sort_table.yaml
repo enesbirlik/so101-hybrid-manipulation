@@ -1,0 +1,8 @@
+# Sorting: what to adapt to the table. Every parameter with its default and meaning is in PARAMS (sort_node.py);
+# the ones marked TBM there are guesses until the real arm has measured them.
+table_sort:
+  ros__parameters:
+    cube_zone_cm: [17.0, -14.0]       # base_link
+    sock_zone_cm: [10.0, 25.0]
+    grip_torque_limit: 300.0          # 0.1 % units; paper cubes: 200.0
+    feel_source: auto                 # feel.py when it is installed, else the simple stand-in

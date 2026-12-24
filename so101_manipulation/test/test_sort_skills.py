@@ -1,0 +1,94 @@
+"""Grasp and drop plans of the sorting task on the real arm model; MoveIt results are chosen without a move_group."""
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+pytest.importorskip("moveit_msgs")
+
+from so101_manipulation import sort_book as sb                                      # noqa: E402
+from so101_manipulation import sort_skills as sk                                    # noqa: E402
+from so101_manipulation.kinematics import ArmModel, within_limits                   # noqa: E402
+from so101_manipulation.moveit_client import JointPath, path_length, shortest       # noqa: E402
+from so101_manipulation.sort_node import PARAMS                                     # noqa: E402
+
+MODEL = ArmModel()
+
+
+def skills(**kw):
+    p = SimpleNamespace(**{**{k: v[0] for k, v in PARAMS.items()}, "feel_source": "simple", **kw})
+    motion = SimpleNamespace(roll_limit=math.pi / 2, check_cancel=lambda: None, q_arm=lambda: np.radians([0, -74.3, 41.4, 90.0, -85.0]), grip=lambda: 0.5)
+    return sk.Skills(None, p, MODEL, motion, None, None)
+
+
+@pytest.fixture(scope="module")
+def arm():
+    return skills()
+
+
+def obj(kind, x, y, yaw=0.0):
+    size = [0.03, 0.03, 0.03] if kind == "cube" else [0.09, 0.06, 0.035]
+    return sb.Seen(f"{kind}_1", kind, np.array([x / 100, y / 100, size[2] / 2]), math.radians(yaw), np.array(size), 0.9, 0.0)
+
+
+def lowest(plan, arm, deg):
+    return min(MODEL.lowest(q, math.radians(deg))[1] for q in plan.poses()) * 1000
+
+
+@pytest.mark.parametrize("x, y, yaw", [(20, 12, 60), (26, -5, 100), (18, 0, 0), (12, 22, 30)])
+def test_sock_descent_presses_at_most_as_asked(arm, x, y, yaw):
+    plan, name = arm.plan_pick(obj("sock", x, y, yaw), "sock", [], {})
+    assert name == "best"
+    assert -arm.p.sock_press_mm - 1.5 <= lowest(plan, arm, plan.open_deg) < 0        # it does reach for the table
+    assert all(within_limits(q) is None for q in plan.poses())
+
+
+def test_cube_grasp_stays_above_the_table_and_retry_differs(arm):
+    a, first = arm.plan_pick(obj("cube", 22, 2, 45), "cube", [], {})
+    b, second = arm.plan_pick(obj("cube", 22, 2, 45), "cube", [first], {})
+    assert lowest(a, arm, a.open_deg) >= 3.0 - 1e-6 and second != first
+
+
+def test_dry_keeps_the_hand_high():
+    arm = skills(dry=True)
+    for kind in ("cube", "sock"):
+        plan, _ = arm.plan_pick(obj(kind, 21, 3, 20), kind, [], {})
+        assert lowest(plan, arm, plan.open_deg) >= 1000 * arm.p.dry_height - 2
+    held = {"kind": "sock", "command_deg": 55.0, "open_deg": 55.0, "size": np.array([0.09, 0.06, 0.035]), "grasp_h": 0.005}
+    plan, _, _ = arm.plan_place(held, [(np.array([0.10, 0.25]), True)], {}, lambda xy: 0.0)
+    assert lowest(plan, arm, 55.0) >= 1000 * arm.p.dry_height - 2
+
+
+def test_out_of_reach_is_said_so(arm):
+    with pytest.raises(sk.SortFail) as e:
+        arm.plan_pick(obj("cube", 55, 0), "cube", [], {})
+    assert e.value.outcome == "unreachable"
+
+
+@pytest.mark.parametrize("kind, xy", [("cube", (17, -14)), ("sock", (10, 25))])
+def test_zone_centres_can_be_reached(arm, kind, xy):
+    held = {"kind": kind, "command_deg": 8.0, "open_deg": 30.0, "size": np.array([0.03, 0.03, 0.03]), "grasp_h": 0.011}
+    plan, _, free = arm.plan_place(held, [(np.array(xy) / 100, True)], {}, lambda xy: 0.0)
+    assert free and plan.grasp.tilt_deg < 5
+
+
+def test_rise_goes_straight_up(arm):
+    plan, _ = arm.plan_pick(obj("sock", 20, 5), "sock", [], {})
+    q0 = plan.grasp.q
+    arm.motion.q_arm = lambda: q0
+    up = arm.rise_poses(0.04)
+    assert len(up) == 8
+    d = MODEL.tip(up[-1]) - MODEL.tip(q0)
+    assert d[2] == pytest.approx(0.04, abs=0.003) and np.linalg.norm(d[:2]) < 0.003
+
+
+def test_shortest_plan_within_the_wrist_limit():
+    def path(*pts):
+        return JointPath([list(p) for p in pts], [], [], "", path_length(pts))
+    a, b = np.zeros(5), np.array([0.5, 0, 0, 0, 0])
+    straight, detour = path(a, b), path(a, [0, 1, 0, 0, 0], b)
+    twisted = path(a, [0.2, 0, 0, 0, 1.7], b)                 # wrist_roll past the camera cable's 90 deg
+    assert shortest([detour, straight, twisted], math.pi / 2) is straight
+    assert shortest([twisted], math.pi / 2) is None
