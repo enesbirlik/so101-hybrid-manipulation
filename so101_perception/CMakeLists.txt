@@ -12,7 +12,7 @@ install(PROGRAMS scripts/wrist_camera_node.py scripts/top_camera_calib.py script
 )
 # imported by the detector nodes from their own directory
 install(FILES scripts/cube_detection.py scripts/cube_tracking.py scripts/wood_detection.py scripts/table_tags.py
-  scripts/table_objects.py scripts/arm_mask.py scripts/camera_drift.py
+  scripts/table_objects.py scripts/intruder.py scripts/arm_mask.py scripts/camera_drift.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

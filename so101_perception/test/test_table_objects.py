@@ -11,6 +11,7 @@ from table_sim import H, W, Scene, calibration, capsule, geometry
 import table_objects as to  # noqa: I100  (path set by table_sim)
 from arm_mask import ArmModel
 from camera_drift import camera_drift, corrected_rotation
+from intruder import IntruderWatch
 
 REAL = os.path.expanduser("~/so101_data/touch_sort/top_20261224_{}.jpg")
 
@@ -74,7 +75,7 @@ def test_grasp_closes_across_the_narrow_axis_inside_the_reach():
 
 def test_long_sock_beyond_the_reach_is_still_grasped_inside():
     s = Scene(4)
-    s.sock(capsule(s.grid, (0.14, -0.10), (0.38, -0.08), 0.032), 22.0, stripes=(0.13, 0.19, 0.022, 160.0))
+    s.sock(capsule(s.grid, (0.14, 0.04), (0.38, 0.06), 0.032), 22.0, stripes=(0.13, 0.19, 0.022, 160.0))
     r = detector().detect(s.render())
     assert len(r.socks) == 1, "white stripes must not split a sock"
     assert not r.socks[0].maybe_two
@@ -103,7 +104,7 @@ def test_two_touching_socks():
     s.sock(m, 25.0)
     assert len(detector().detect(s.render()).socks) == 2          # a clear neck
     s = Scene(6)
-    s.sock(capsule(g, (0.21, -0.10), (0.21, 0.10), 0.075), 25.0)   # one big blob: cannot tell
+    s.sock(capsule(g, (0.21, -0.10), (0.21, 0.10), 0.065), 25.0)   # one big blob: cannot tell
     r = detector().detect(s.render())
     assert len(r.socks) == 1 and r.socks[0].maybe_two and r.socks[0].score < 0.6
 
@@ -127,6 +128,98 @@ def test_reference_removes_what_is_always_there():
     s.sock(capsule(s.grid, (0.22, 0.08), (0.27, 0.08), 0.03), 60.0)
     r = detector(reference=empty).detect(s.render())
     assert len(r.socks) == 1 and r.socks[0].centroid[1] > 0.05
+
+
+# -- people --------------------------------------------------------------------------------------
+# start outside the picture, fingertips: over the far edge, over the edge behind the robot, over the right and
+# over the lower border of the image
+WAYS = {"far": ((0.20, 0.62), (0.20, 0.10)), "behind": ((-0.33, 0.30), (0.20, 0.16)),
+        "right": ((0.72, 0.05), (0.25, 0.03)), "below": ((0.25, -0.63), (0.22, -0.08))}
+KINDS = {"bare": {"sleeve": None}, "sleeve and hand": {}, "sleeve": {"bare": 0}}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("way", WAYS)
+def test_arm_of_a_person_is_an_intruder_not_a_sock(way, kind):
+    s = Scene(20).room().person(*WAYS[way], **KINDS[kind])
+    s.sock(capsule(s.grid, (0.20, -0.30 if way == "below" else -0.12), (0.28, -0.12), 0.028), 25.0)
+    img = s.render()
+    for t in detector().detect(img).socks:
+        assert t.centroid[1] < -0.09 and t.area_cm2 < 230, "the sleeve is taken for a sock"
+    assert IntruderWatch(calibration()).update(img, 0.0), "nobody was seen"
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_moving_sleeve_starts_no_sock_and_is_held_for_a_while(way):
+    start, end = (np.array(q) for q in WAYS[way])
+    det, watch, tracker = detector(), IntruderWatch(calibration()), to.SockTracker()
+    empty = Scene(21).room().render()
+    assert not watch.update(empty, 0.0)
+    seen = []
+    for i, f in enumerate((0.55, 0.7, 0.85, 1.0, 1.0)):
+        img = Scene(21).room().person(start, start + f * (end - start), bare=0).render()
+        t = 0.4 * (i + 1)
+        seen.append(watch.update(img, t))
+        tracker.update(det.detect(img).socks, t, intruder=seen[-1])
+        assert tracker.confirmed() == []
+    assert all(seen[-3:])
+    assert watch.update(empty, 2.4) and watch.reason == "moving"        # it is gone: that is movement too
+    assert watch.update(empty, 3.8)
+    assert not watch.update(empty, 4.0)
+
+
+def test_thing_moved_by_nobody_known_is_an_intruder_but_not_by_the_robot_or_its_shadow():
+    def scene(y, arm=False, shadow_y=None):
+        s = Scene(22)
+        s.sock(capsule(s.grid, (0.20, y), (0.28, y), 0.028), 25.0)
+        if shadow_y is not None:
+            s.shadow(capsule(s.grid, (0.05, shadow_y), (0.40, shadow_y), 0.04), 0.72, 2.0)
+        if arm:
+            px, _ = s.cam.project([[0.24, y, 0.03]])
+            s.orange_arm([(480, 250), (560, 250), tuple(px[0])], width=60)
+        return s.render()
+
+    def moving(a, b):
+        w = IntruderWatch(calibration())
+        w.update(a, 0.0)
+        assert w.reason == ""
+        w.update(b, 0.4)
+        return w.reason
+
+    assert moving(scene(0.0), scene(0.05)) == "moving"
+    assert moving(scene(0.0, arm=True), scene(0.05, arm=True)) == ""
+    assert moving(scene(0.0, shadow_y=-0.15), scene(0.0, shadow_y=-0.22)) == ""
+
+
+def test_sleeve_across_the_table_up_to_the_robots_foot():
+    """Cut twice, by the image border and by the masked foot: each cut counts."""
+    img = Scene(24).room().person((0.28, -0.55), (0.15, 0.05), sleeve=8.0, bare=0, z=0.075).render()
+    assert detector().detect(img).socks == []
+    assert IntruderWatch(calibration()).update(img, 0.0)
+
+
+def test_phone_is_not_a_sock():
+    s = Scene(23)
+    m = np.zeros(s.grid.shape, np.uint8)
+    corners = s.grid.to_cell(np.array([[0.18, -0.04], [0.33, -0.04], [0.33, 0.035], [0.18, 0.035]]))
+    cv2.fillConvexPoly(m, np.round(corners).astype(np.int32), 255)
+    r = detector().detect(s.sock(m, 20.0).render())
+    assert r.socks == [] and [b.person for b in r.refused] == ["rectangle"]
+
+
+def test_tracker_starts_nothing_while_somebody_is_there():
+    tr = to.SockTracker()
+    tr.update([make_sock(0.2, 0.1)], 0.0)
+    tr.update([make_sock(0.2, 0.1)], 0.2)
+    for i in range(5):                                     # the known sock stays, the sleeve does not come in
+        tr.update([make_sock(0.2, 0.1), make_sock(0.25, -0.1)], 0.4 + 0.2 * i, intruder=True)
+    assert len(tr.confirmed()) == 1
+    tr.update([make_sock(0.24, 0.08)], 1.4, intruder=True)  # nor does a sock wander off with somebody's hand
+    assert np.allclose(tr.confirmed()[0].grasps[0].xy, [0.2, 0.1])
+    fresh = to.SockTracker()
+    fresh.update([make_sock(0.2, 0.1)], 0.0)
+    fresh.update([make_sock(0.2, 0.1)], 0.2, intruder=True)
+    assert fresh.tracks == {}
 
 
 # -- tracker ------------------------------------------------------------------------------------
@@ -174,7 +267,41 @@ def test_tracker_keeps_the_full_view_when_the_arm_covers_a_part():
     for i in range(10):
         tr.update([part], 0.6 + 0.2 * i)
     (t,) = tr.confirmed()
-    assert np.allclose(t.grasps[0].xy, [0.2, 0.1]) and t.age(2.4) < 0.01
+    assert np.allclose(t.grasps[0].xy, [0.2, 0.1])
+    assert t.last_seen == pytest.approx(0.4), "an old grasp must not carry the time of a view that did not show it"
+    assert tr.score(t, 2.4) < 0.9 * t.sock.score
+    tr.update([make_sock(0.2, 0.1)], 2.6)                           # in full view again
+    assert t.last_seen == 2.6
+
+
+def test_sock_that_grew_together_with_something_is_remembered_not_seen():
+    """A hand or a sleeve on a sock makes one bigger blob whose middle still lies in the old outline."""
+    tr = to.SockTracker()
+    for i in range(3):
+        tr.update([make_sock(0.2, 0.1)], 0.2 * i)
+    heap = make_sock(0.21, 0.11, yaw=1.2)
+    heap.area_cm2 *= 1.8
+    for i in range(10):
+        tr.update([heap], 0.6 + 0.2 * i)                            # up to 2.4
+        (t,) = tr.confirmed()
+        assert t.last_seen == pytest.approx(0.4) and np.allclose(t.grasps[0].xy, [0.2, 0.1])
+    for i in range(30):                                             # not while somebody is there
+        tr.update([heap], 2.6 + 0.2 * i, intruder=True)
+    assert tr.confirmed()[0].last_seen == pytest.approx(0.4)
+    for i in range(20):                                             # it stays like that: a heap, seen afresh
+        tr.update([heap], 8.6 + 0.2 * i)
+    (t,) = tr.confirmed()
+    assert t.last_seen == pytest.approx(12.4) and np.allclose(t.grasps[0].xy, [0.21, 0.11])
+
+
+def test_grasp_that_is_off_the_fabric_is_replaced_at_once():
+    tr = to.SockTracker()
+    for i in range(3):
+        tr.update([make_sock(0.2, 0.1)], 0.2 * i)
+    now = make_sock(0.225, 0.1, yaw=1.2)
+    now.contour = now.contour + [0.03, 0.0]                         # the fabric no longer reaches the old grasp
+    tr.update([now], 0.6)
+    assert np.allclose(tr.confirmed()[0].grasps[0].xy, [0.225, 0.1])
 
 
 def test_cube_memory():
@@ -273,6 +400,20 @@ def test_real_heaps_of_two_socks_are_reported_as_uncertain(name):
     assert 1 <= len(r.socks) <= 2 and all(s.score < 0.7 for s in r.socks)
 
 
+def test_real_person_is_an_intruder_not_a_sock():
+    """Black sleeve over the robot, the bare hand holding a grey sock, two black socks on the table."""
+    img, empty = real("person"), real("empty")
+    assert detector(reference=empty).detect(img).socks == []        # the hand and the socks it covers: one heap
+    assert IntruderWatch(calibration(), reference=empty).update(img, 0.0)
+
+
+@pytest.mark.parametrize("name", ["empty", "before", "layout1", "layout2", "layout3", "layout3_arm_up", "layout3b"])
+def test_real_table_without_a_person_has_no_intruder(name):
+    w = IntruderWatch(calibration(), reference=real("empty"))
+    img = real(name)
+    assert not any(w.update(img, 0.4 * i) for i in range(3)), w.why
+
+
 def test_the_message_carries_the_time_of_the_last_image():
     """A stuck detector or camera goes on publishing: only an image that was really looked at makes a new stamp."""
     pytest.importorskip("rclpy")
@@ -282,13 +423,14 @@ def test_the_message_carries_the_time_of_the_last_image():
     from types import SimpleNamespace
     import table_objects_node as ton
     n, sent = ton.TableObjectsNode.__new__(ton.TableObjectsNode), []
-    n.lock, n.frames, n.new_reference, n.looked_at = threading.Lock(), [], None, ton.Time()
+    n.lock, n.frames, n.new_reference, n.looked_at, n.looked_t = threading.Lock(), [], None, ton.Time(), None
     n.det, n.frame, n.max_hz, n.last_run = detector(), "base_link", 1000.0, 0.0
     n.socks, n.cubes = to.SockTracker(), to.CubeMemory()
     n.get_clock, n.pub = Clock, SimpleNamespace(publish=sent.append)
     n.pub_image = SimpleNamespace(get_subscription_count=lambda: 0)
     n.get_logger = lambda: SimpleNamespace(warn=lambda *a, **k: None)
-    n.arm_masks = lambda t, shape: (None, None)
+    n.arm_masks, n.arm_margin_px = lambda *a: (None, None), 8
+    n.intruder_now, n.publish_intruder = lambda: False, lambda: None
     n.publish()
     assert sent[-1].header.stamp.sec == 0
     ok, bad = (CompressedImage(data=cv2.imencode(".jpg", im)[1].tobytes()) for im in (np.full((H, W, 3), 200, np.uint8), np.zeros((8, 8, 3), np.uint8)))

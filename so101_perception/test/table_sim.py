@@ -49,7 +49,44 @@ class Scene:
         self.table = np.dstack([shade * 1.03, shade * 0.98, shade * 0.86]).astype(np.float32)
         self.cubes, self.arm = [], None
         self.lamp = np.ones(g.shape, np.float32)
-        self.cloth = []
+        self.light = light
+        self.cloth, self.high = [], []
+
+    def room(self):
+        """A dark patterned carpet beyond the two edges of the table that the camera sees."""
+        g, p = self.grid, to.Params()
+        off = (g.X < p.table_x_min) | (g.Y > p.table_y_max)
+        n = cv2.GaussianBlur(self.rng.normal(0, 1, g.shape).astype(np.float32), (0, 0), 5)
+        n = 70 + 45 * n / n.std()
+        self.table[off] = np.dstack([0.8 * n, 0.95 * n, 1.1 * n])[off]
+        return self
+
+    def person(self, start, hand, sleeve=14.0, bare=0.10, z=0.05, skin=(105.0, 125.0, 185.0)):
+        """A forearm from start (outside the picture) to the fingertips at `hand`, z above the table.
+        sleeve: its grey, None: a bare arm; bare: length without a sleeve, m (0: sleeve only)."""
+        g = self.grid
+        a, tip = np.array(start, float), np.array(hand, float)
+        u = (tip - a) / np.linalg.norm(tip - a)
+        n = np.array([-u[1], u[0]])
+        limb = np.zeros(g.shape, np.uint8)
+        end = tip - (0.14 if bare > 0 else 0.033) * u
+        for f in np.linspace(0, 1, 40):                                  # 11 cm wide, 6.5 cm at the wrist
+            limb |= capsule(g, *(2 * [a + f * (end - a)]), 0.055 - 0.022 * f)
+        if bare > 0:
+            limb |= capsule(g, tip - 0.14 * u, tip - 0.09 * u, 0.038)
+            for k in range(4):
+                o = (k - 1.5) * 0.019 * n
+                limb |= capsule(g, tip - 0.09 * u + o, tip - (0.012 if k in (1, 2) else 0.024) * u + o, 0.008)
+        self.shadow(np.roll(limb, (int(0.02 / g.step), int(0.015 / g.step)), (0, 1)), 0.75, 6.0)
+        along = (g.X - tip[0]) * u[0] + (g.Y - tip[1]) * u[1]
+        noise = cv2.GaussianBlur(self.rng.normal(0, 1, g.shape).astype(np.float32), (0, 0), 1.6)
+        noise = 1 + 0.08 * noise / noise.std()
+        colour = np.ones(g.shape + (3,), np.float32) * np.float32(skin) * self.light / 175 * (1 + 0.25 * (noise[..., None] - 1))
+        if sleeve is not None:
+            covered = along < -bare
+            colour[covered] = (sleeve * noise)[covered][:, None]
+        self.high.append(((limb / 255.0)[..., None].astype(np.float32), colour, z))
+        return self
 
     def shadow(self, mask, depth=0.75, blur_mm=3.0):
         s = cv2.GaussianBlur(mask.astype(np.float32) / 255, (0, 0), blur_mm / 1000 / self.grid.step)
@@ -90,6 +127,10 @@ class Scene:
                                   borderValue=(40, 60, 70))
         for k, c, yaw in sorted(self.cubes, key=lambda q: -np.linalg.norm(q[1] - cam.t)):
             self._draw_cube(img, k, c, yaw)
+        for a, colour, z in self.high:
+            H_ = cam.plane_homography(z) @ A
+            alpha = cv2.warpPerspective(a, H_, (W, H), flags=cv2.INTER_AREA)[..., None]
+            img = img * (1 - alpha) + cv2.warpPerspective(colour, H_, (W, H), flags=cv2.INTER_AREA) * alpha
         if self.arm is not None:
             pts, width = self.arm
             cv2.polylines(img, [np.int32(pts)], False, (45, 110, 225), width, cv2.LINE_AA)
