@@ -22,7 +22,7 @@ used, so the evaluation stays a test on poses that were not trained on.
 
 Raw episodes as so101_record_demos writes them, whole run included, with in meta.json:
 
-  takeover_frame   first frame that the planner moved the arm in; frames before it are the policy's
+  takeover_frame   frames before it are the policy's; the planner's first trajectory is sent at this frame
   takeover         why, when, was the cube in the jaws, picks, ...
   success          clean: placed upright within --max-err-mm, and grasped at the first try
 
@@ -140,7 +140,8 @@ def main():
         c = b.world.cube()
         err = math.hypot(c[0] - txy[0], c[1] - txy[1]) * 1000
         age = max((max(row[3]) for row in rec.rows[rec.marks.get("takeover", 0):]), default=math.inf)
-        ok = bool(r.ok and r.attempts <= 1 and err <= a.max_err_mm and c[4] > 0.95 and abs(c[2] - p0[2]) < 0.005
+        picks = r.attempts + (holding and ev is None)    # a held cube that was lost and picked again is not clean
+        ok = bool(r.ok and picks <= 1 and err <= a.max_err_mm and c[4] > 0.95 and abs(c[2] - p0[2]) < 0.005
                   and age < 0.4)
         nfr = rec.save()
         why_count.setdefault(reason, [0, 0])
