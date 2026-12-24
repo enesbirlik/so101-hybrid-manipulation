@@ -1,8 +1,7 @@
 """What the sorting task knows and decides (no ROS): the objects seen on the table, which one is next, which
 grasp to try this time, where in a zone it may land, and whose word counts (camera or fingers).
 
-- ObjectTable keeps the /table_objects tracks. A detection counts as SEEN only while its score is good and not
-  falling: an occluded sock keeps its last pose with a falling score, which says nothing about the table.
+- ObjectTable keeps the /table_objects tracks and tells what was seen from what is only remembered.
 - SortBook keeps the history per object (attempts, drops, what it felt like). Perception may give an object
   a new id after it moved or was hidden, so the history is also found by place (same class, a few cm).
 - Every object gets a bounded number of picks and of drops, so a run always ends.
@@ -12,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -41,7 +40,8 @@ class Seen:
     yaw: float
     size: np.ndarray
     score: float
-    t: float                                  # receive time, monotonic
+    t: float                                  # when the image was taken, monotonic
+    second: tuple | None = None               # (xy, yaw) of the second-best grasp (socks)
 
     @property
     def xy(self):
@@ -49,70 +49,64 @@ class Seen:
 
 
 class ObjectTable:
-    def __init__(self, fresh_score=0.5, fall=0.08, keep_s=20.0):
-        self.fresh_score, self.fall, self.keep_s = fresh_score, fall, keep_s
-        self.tracks: dict[str, deque] = {}
-        self.messages = deque(maxlen=400)     # receive times of whole messages
+    """What the camera has said, by the time of its images (Seen.t), not of its messages: a pose can be a second old
+    when it arrives, and a hidden object is repeated for up to 30 s with the stamp of its last sighting. So "listed"
+    is not "there", and nothing is known about the table after `clock`, the newest image that is known to be in."""
+
+    def __init__(self, min_score=0.2, delay_s=1.5, min_images=2):
+        self.min_score, self.delay_s, self.min_images = min_score, delay_s, min_images
+        self.tracks: dict[str, deque] = {}    # id -> its sightings, one per image
+        self.listed: dict[str, float] = {}    # id -> receive time of the last message that had it
+        self.last_message = self.clock = -math.inf
 
     def update(self, t, detections):
-        """detections: iterable of Seen, all of one message."""
-        self.messages.append(t)
+        """One message, received at `t`. detections: iterable of Seen. An empty one says nothing about the age of
+        its image: then `delay_s` is assumed, the longest delay."""
+        self.last_message = t
+        newest = t - self.delay_s
         for d in detections:
-            self.tracks.setdefault(d.id, deque(maxlen=60)).append(d)
-        for k in [k for k, q in self.tracks.items() if t - q[-1].t > self.keep_s]:
-            del self.tracks[k]
+            q = self.tracks.setdefault(d.id, deque(maxlen=60))
+            if not q or d.t > q[-1].t + 1e-3:
+                q.append(d)
+            self.listed[d.id] = t
+            newest = max(newest, d.t)
+        self.clock = max(self.clock, newest)
+        for k in [k for k, seen in self.listed.items() if t - seen > 5.0]:
+            del self.listed[k], self.tracks[k]
 
-    def messages_since(self, t0) -> int:
-        return sum(1 for t in self.messages if t > t0)
+    def sightings(self, obj_id, since) -> list:
+        return [d for d in self.tracks.get(obj_id, ()) if d.t > since and d.score >= self.min_score]
 
-    def good(self, track, since) -> list:
-        """Trustworthy observations after `since`: score high enough and not below the recent best."""
-        out = []
-        for i, d in enumerate(track):
-            if d.t <= since or d.score < self.fresh_score:
-                continue
-            best = max(o.score for o in list(track)[max(0, i - 10):i + 1] if d.t - o.t < 2.0)
-            if d.score >= best - self.fall:
-                out.append(d)
-        return out
-
-    def snapshot(self, since, min_obs=3, max_spread=0.01):
-        """{id: Seen} of the objects really seen after `since`, at the median of their observations. An
-        object seen but still moving (spread > max_spread) is left out: look a little longer."""
-        out = {}
+    def look(self, since, max_spread=0.01):
+        """(seen, unsettled, hidden) of the objects in the newest message, each {id: Seen}: seen in enough images
+        after `since`, at the median of them; seen, but in too few images or still moving; only an old pose."""
+        seen, unsettled, hidden = {}, {}, {}
         for k, track in list(self.tracks.items()):
-            obs = self.good(track, since)
-            if len(obs) < min_obs or not self.messages or obs[-1].t < self.messages[-1] - 1.0:
+            if self.listed[k] < self.last_message:
                 continue
-            P = np.array([o.xyz for o in obs[-8:]])
+            obs = self.sightings(k, since)[-6:]
+            if not obs:
+                if track[-1].score >= self.min_score or track[-1].t <= since:
+                    hidden[k] = track[-1]
+                continue
+            P = np.array([o.xyz for o in obs])
             c = np.median(P, axis=0)
-            if float(np.max(np.linalg.norm(P[:, :2] - c[:2], axis=1))) > max_spread:
-                continue
-            last = obs[-1]
-            out[k] = Seen(k, last.kind, c, last.yaw, last.size, last.score, last.t)
-        return out
+            settled = len(obs) >= self.min_images and np.max(np.linalg.norm(P[:, :2] - c[:2], axis=1)) <= max_spread
+            (seen if settled else unsettled)[k] = replace(obs[-1], xyz=c if settled else obs[-1].xyz)
+        return seen, unsettled, hidden
 
-    def latest(self, obj_id):
-        q = self.tracks.get(obj_id)
-        return q[-1] if q else None
-
-    def left_place(self, obj_id, spot, since, hand_xy, now, clear_m=0.12, moved_m=0.04, min_msgs=3) -> str:
-        """Has the object left `spot`? Nothing can be said while the hand hides the spot (tags vanish,
-        socks keep their old pose), nor without enough camera messages since `since`."""
-        spot = np.asarray(spot, float)[:2]
-        if hand_xy is None or float(np.linalg.norm(np.asarray(hand_xy, float)[:2] - spot)) < clear_m:
+    def left_place(self, obj_id, spot, since, now, moved_m=0.04) -> str:
+        """Has the object left `spot`? Judged by images taken after `since` (the hand was away from the spot)."""
+        if since is None or now - self.last_message > 1.0 or self.clock < since + 0.3:
             return UNKNOWN
-        if self.messages_since(since) < min_msgs or now - self.messages[-1] > 1.0:
-            return UNKNOWN
-        track = self.tracks.get(obj_id, ())
-        late = [d for d in track if d.t > since]
-        good = [d for d in self.good(track, since) if np.linalg.norm(d.xy - spot) < moved_m]
-        if len(good) >= min_msgs:
-            return STILL_THERE
-        # the newest report still puts it there, but with a falling score: hidden, not gone
-        if late and late[-1].t >= self.messages[-1] - 1e-6 and np.linalg.norm(late[-1].xy - spot) < moved_m:
-            return UNKNOWN
-        return LEFT
+        obs = self.sightings(obj_id, since)
+        near = [d for d in obs if np.linalg.norm(d.xy - np.asarray(spot, float)[:2]) < moved_m]
+        if near:
+            return STILL_THERE if len(near) >= self.min_images else UNKNOWN
+        if obs:
+            return LEFT                                   # seen somewhere else
+        # still listed with an old stamp: hidden, or not given up yet
+        return UNKNOWN if self.listed.get(obj_id, -1.0) >= self.last_message else LEFT
 
 
 @dataclass
@@ -140,8 +134,13 @@ class SortBook:
             if h.id == obj.id and h.id:
                 return h
         near = [(float(np.linalg.norm(h.xy - obj.xy)), i, h) for i, h in enumerate(self.items) if h.kind == obj.kind]
-        near = [n for n in near if n[0] < self.match_m]
+        near = [n for n in near if n[0] < self.reach(obj)]
         return min(near)[2] if near else None
+
+    def reach(self, obj) -> float:
+        """How far from its place an object may turn up and still be the same one: the grasp point of a sock moves
+        about on it, and lies up to half its length from where the jaws let go."""
+        return self.match_m + (0.35 * float(np.max(obj.size[:2])) if obj.kind == SOCK else 0.0)
 
     def history(self, obj) -> History:
         h = self.find(obj)
@@ -154,14 +153,17 @@ class SortBook:
     def kind_of(self, obj) -> str:
         """What the object is: as felt, if it has been in the jaws, else what the camera says."""
         for p in self.placed:
-            if np.linalg.norm(p["xy"] - obj.xy) < self.match_m:
+            if np.linalg.norm(p["xy"] - obj.xy) < self.reach(obj):
                 return p["kind"]
         h = self.find(obj)
         return h.felt if h is not None and h.felt else obj.kind
 
     def is_sorted(self, obj) -> bool:
         z = self.zones.get(self.kind_of(obj))
-        return z is not None and z.contains(obj.xy)
+        if z is None:
+            return False
+        ours = any(p["kind"] == z.kind and np.linalg.norm(p["xy"] - obj.xy) < self.reach(obj) for p in self.placed)
+        return ours or z.contains(obj.xy)
 
     def note_place(self, obj_id, kind, xy, size):
         xy = np.array(xy, float)[:2]
@@ -187,7 +189,8 @@ class SortBook:
         return todo, done, skipped
 
     def next(self, snapshot):
-        """The object to pick now, or None: the one being retried first, then the one with most room."""
+        """The object to pick now, or None: the one being retried first, then what lies in another kind's zone (it is in
+        the way there), then the one with most room."""
         todo, _, _ = self.split(snapshot)
         if not todo:
             return None
@@ -198,7 +201,10 @@ class SortBook:
         def room(o):
             d = [float(np.linalg.norm(o.xy - p.xy)) for p in snapshot.values() if p.id != o.id]
             return min(d) if d else 1.0
-        return max(todo, key=lambda o: (round(room(o), 2), o.score, o.id))
+
+        def in_the_way(o):
+            return any(z.contains(o.xy) for z in self.zones.values() if z.kind != self.kind_of(o))
+        return max(todo, key=lambda o: (in_the_way(o), round(room(o), 2), o.score, o.id))
 
 
 # --- grasp variants ------------------------------------------------------------------------------------
@@ -207,14 +213,15 @@ class SortBook:
 
 VARIANTS = {
     CUBE: [("best", 0.0, 0.0), ("other faces", 90.0, 0.0), ("5 mm out", 0.0, 0.005), ("5 mm in", 0.0, -0.005)],
-    SOCK: [("best", 0.0, 0.0), ("turned 90", 90.0, 0.0), ("12 mm out", 0.0, 0.012), ("turned 45", 45.0, 0.0),
-           ("12 mm in", 0.0, -0.012)],
+    SOCK: [("best", 0.0, 0.0), ("second", 0.0, 0.0), ("turned 90", 90.0, 0.0), ("12 mm out", 0.0, 0.012),
+           ("turned 45", 45.0, 0.0), ("12 mm in", 0.0, -0.012)],
 }
 
 
-def variants_left(kind, used):
-    """Variants in the order to try, the ones not yet tried first (then all again: the object may have moved)."""
-    vs = VARIANTS.get(kind, VARIANTS[SOCK])
+def variants_left(kind, used, second=False):
+    """Variants in the order to try, the ones not yet tried first (then all again: the object may have moved).
+    second: the camera offers a second-best grasp ("second" starts from that one)."""
+    vs = [v for v in VARIANTS.get(kind, VARIANTS[SOCK]) if second or v[0] != "second"]
     return [v for v in vs if v[0] not in used] + [v for v in vs if v[0] in used]
 
 

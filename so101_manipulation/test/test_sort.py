@@ -7,20 +7,11 @@ import numpy as np
 import pytest
 
 from so101_manipulation import sort_book as sb
-from so101_manipulation import sort_feel as sf
 from so101_manipulation import sort_log
 
 
 def seen(id_, x, y, t=0.0, kind=None, score=0.9):
     return sb.Seen(id_, kind or id_.split("_")[0], np.array([x, y, 1.5]) / 100, 0.0, np.array([0.03, 0.03, 0.03]), score, t)
-
-
-def table(*objects, scores=(0.9,) * 6, t0=0.0):
-    tb = sb.ObjectTable()
-    for k, s in enumerate(scores):
-        t = t0 + 0.2 * (k + 1)
-        tb.update(t, [seen(i, x, y, t, score=s) for i, x, y in objects])
-    return tb
 
 
 def book(**kw):
@@ -30,32 +21,62 @@ def book(**kw):
 
 # --- the camera's word ---------------------------------------------------------------------------
 
-def test_snapshot_needs_fresh_steady_sightings():
-    assert set(table(("cube_1", 20, 0)).snapshot(0.0)) == {"cube_1"}
-    assert table(("cube_1", 20, 0)).snapshot(5.0) == {}                       # nothing since then
+def camera(tb, t0, t1, objects, delay=1.0, dt=0.25, listed=()):
+    """Images from t0 to t1, each arriving `delay` later; `listed`: repeated from earlier (hidden things)."""
+    for t in np.arange(t0, t1, dt):
+        tb.update(t + delay, [seen(i, x, y, t, score=0.4) for i, x, y in objects] + list(listed))
+    return tb
+
+
+def test_seen_means_in_new_images():
+    tb = camera(sb.ObjectTable(), 0.0, 2.0, [("cube_1", 20, 0)])
+    assert set(tb.look(1.0)[0]) == {"cube_1"}                       # 0.4 is the usual score of a real tag cube
+    s, u, h = tb.look(2.0)                                          # it came in after that, but was seen before
+    assert (s, u) == ({}, {}) and set(h) == {"cube_1"} and tb.clock < 2.0
+    s, u, _ = tb.look(1.6)
+    assert s == {} and set(u) == {"cube_1"}                         # a single image is not enough
+
+
+def test_a_repeated_message_is_one_sighting():
+    tb = sb.ObjectTable()
+    for k in range(5):
+        tb.update(1.0 + 0.2 * k, [seen("sock_1", 20, 0, 0.9)])
+    assert set(tb.look(0.5)[1]) == {"sock_1"}
+
+
+def test_rolling_cube_is_not_settled():
     tb = sb.ObjectTable()
     for k in range(6):
-        tb.update(0.2 * k, [seen("cube_1", 20 + 2 * k, 0, 0.2 * k)])          # still rolling
-    assert tb.snapshot(-1.0) == {}
+        tb.update(0.2 * k, [seen("cube_1", 20 + 2 * k, 0, 0.2 * k)])
+    assert tb.look(-1.0)[0] == {} and tb.look(-1.0)[1]["cube_1"].xy[0] == pytest.approx(0.30)
 
 
-def test_falling_score_is_not_a_sighting():
-    tb = table(("sock_1", 20, 0), scores=(0.9, 0.9, 0.9, 0.8, 0.7, 0.6, 0.55))
-    spot = [0.20, 0.0]
-    far = [0.10, 0.25]
-    assert tb.left_place("sock_1", spot, 0.6, far, 1.4) == sb.UNKNOWN          # hidden, not gone and not there
+SPOT = [0.20, 0.0]
 
 
-def test_left_place():
-    tb = table(("sock_1", 20, 0))
-    spot, far = [0.20, 0.0], [0.10, 0.25]
-    assert tb.left_place("sock_1", spot, 0.0, far, 1.2) == sb.STILL_THERE
-    assert tb.left_place("sock_1", spot, 0.0, [0.21, 0.02], 1.2) == sb.UNKNOWN  # the hand is over it
-    assert tb.left_place("sock_1", spot, 1.2, far, 1.3) == sb.UNKNOWN           # no message since
-    for k in range(4):
-        tb.update(1.4 + 0.2 * k, [])
-    assert tb.left_place("sock_1", spot, 1.3, far, 2.1) == sb.LEFT
-    assert tb.left_place("sock_1", spot, 1.3, far, 9.0) == sb.UNKNOWN           # the camera has gone quiet
+def test_left_place_waits_for_an_image_without_the_hand():
+    tb = camera(sb.ObjectTable(), 0.0, 2.0, [("sock_1", 20, 0)])
+    assert tb.left_place("sock_1", SPOT, None, 2.8) == sb.UNKNOWN           # the hand never left
+    assert tb.left_place("sock_1", SPOT, 2.0, 2.8) == sb.UNKNOWN            # all these images are older
+    assert tb.left_place("sock_1", SPOT, 1.0, 2.8) == sb.STILL_THERE
+
+
+def test_listed_is_not_there():
+    hidden = seen("sock_1", 20, 0, 1.0)
+    tb = camera(sb.ObjectTable(), 0.0, 1.1, [("sock_1", 20, 0)])
+    camera(tb, 1.5, 4.0, [("cube_2", 25, 9)], listed=[hidden])
+    assert tb.left_place("sock_1", SPOT, 2.0, 4.8) == sb.UNKNOWN            # neither there nor gone
+    camera(tb, 4.0, 5.0, [("cube_2", 25, 9)])
+    assert tb.left_place("sock_1", SPOT, 2.0, 5.8) == sb.LEFT
+    assert tb.left_place("sock_1", SPOT, 2.0, 9.0) == sb.UNKNOWN            # the camera has gone quiet
+
+
+def test_empty_messages_count_only_after_the_longest_delay():
+    tb = camera(sb.ObjectTable(delay_s=1.5), 0.0, 1.0, [("sock_1", 20, 0)])
+    tb.update(3.0, [])
+    assert tb.left_place("sock_1", SPOT, 1.4, 3.0) == sb.UNKNOWN
+    tb.update(3.4, [])
+    assert tb.left_place("sock_1", SPOT, 1.4, 3.4) == sb.LEFT
 
 
 # --- what next -------------------------------------------------------------------------------------
@@ -81,6 +102,25 @@ def test_history_survives_a_new_track_id():
     assert b.next({"sock_8": seen("sock_8", 27, 5)}) is not None
 
 
+def sock(id_, x, y):
+    o = seen(id_, x, y)
+    o.size = np.array([0.106, 0.178, 0.025])
+    return o
+
+
+def test_a_placed_sock_is_known_although_id_and_grasp_point_change():
+    b = book()
+    b.note_place("sock_1", "sock", [0.13, 0.30], [0.106, 0.178, 0.025])
+    assert b.is_sorted(sock("sock_4", 18, 36))
+    assert not b.is_sorted(sock("sock_5", 17.2, 9.8))
+
+
+def test_what_lies_in_the_wrong_zone_goes_first():
+    b = book()
+    snap = {o.id: o for o in (seen("cube_53", 27, 1.1), sock("sock_1", 19.1, -8), sock("sock_2", 17.2, 9.8), seen("cube_52", 18.5, 0.6))}
+    assert b.next(snap).id == "sock_1"
+
+
 def test_run_ends_even_when_it_keeps_dropping():
     b = book(max_drops=2)
     o = seen("sock_1", 20, 0)
@@ -104,6 +144,7 @@ def test_variants_new_ones_first():
     assert [v[0] for v in sb.variants_left("cube", [])][0] == "best"
     left = [v[0] for v in sb.variants_left("sock", ["best", "turned 90"])]
     assert left[0] == "12 mm out" and left[-2:] == ["best", "turned 90"]
+    assert [v[0] for v in sb.variants_left("sock", ["best"], second=True)][0] == "second"
 
 
 def test_close_yaws_of_a_cube_are_face_normals():
@@ -152,47 +193,6 @@ def test_full_zone_refuses_cubes_and_piles_socks():
 def test_judge(camera, label, conf, grip, held, kind, contradiction):
     v = sb.judge(camera, label, conf, grip)
     assert (v.held, v.kind, v.contradiction) == (held, kind, contradiction)
-
-
-# --- closing ---------------------------------------------------------------------------------------------------
-
-def close_on(contact, follow, end=-7.0, max_blocked=3.5):
-    """A close from 40 deg on something that stops the jaws at `contact` and then lets them follow by `follow`."""
-    f, stop = sf.SimpleFeel(), sf.BlockWatch(max_blocked)
-    cmd, t = 40.0, 0.0
-    while cmd > end:
-        wall = -99 if contact is None else contact - follow * max(0.0, contact - cmd)
-        meas = max(cmd + 0.5, wall)
-        f.update(t, cmd, meas)
-        if stop.update(cmd, meas):
-            break
-        cmd, t = cmd - 0.06, t + 0.01
-    return f.result(), cmd, meas
-
-
-@pytest.mark.parametrize("contact, follow, label", [(None, 0, "empty"), (12.6, 0.2, "cube"), (24.0, 0.7, "sock"), (28.0, 0.1, "unsure")])
-def test_simple_feel(contact, follow, label):
-    assert close_on(contact, follow)[0].label == label
-
-
-def test_close_stops_soon_after_a_block():
-    _, cmd, meas = close_on(12.6, 0.0)
-    assert meas - cmd < 3.5 + 0.3
-
-
-def test_hold_command_never_tighter_than_the_close():
-    sq = {"cube": 4.0, "sock": 4.0}
-    assert sf.hold_command("cube", 9.0, 12.5, -7.0, sq) == 9.0
-    assert sf.hold_command("sock", -7.0, -5.0, -7.0, sq) == -7.0
-    assert sf.hold_command("cube", 2.0, 12.0, -7.0, sq) == 8.0
-
-
-def test_closing_trajectory_is_monotonic_and_ends_at_the_end():
-    tr = sf.closing_trajectory(55.0, -7.0, 40.0, 6.0, 40.0)
-    a, t = [p[0] for p in tr], [p[2] for p in tr]
-    assert all(x > y for x, y in zip(a, a[1:])) and all(x < y for x, y in zip(t, t[1:]))
-    assert a[-1] == pytest.approx(-7.0) and tr[0][0] == pytest.approx(40.0)
-    assert tr[-1][1] == 0.0
 
 
 # --- log -----------------------------------------------------------------------------------------------------------

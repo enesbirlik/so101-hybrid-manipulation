@@ -17,10 +17,12 @@ from scipy.optimize import least_squares
 
 from . import clutter as cl
 from . import soft_grasp as sg
-from . import sort_feel as sf
+from .feel import FeelParams
+from .feel_close import CloseParams, FeelClose, FeelError, RosGripper
 from .grasp import GraspPlanner
 from .kinematics import ARM, within_limits
 from .motion import MotionError
+from .moveit_client import PlanError
 from .sort_book import CUBE, SOCK, close_yaws, shifted, variants_left
 from .touch import ContactRise
 
@@ -53,13 +55,13 @@ class Grip:
     command_deg: float
     measured_deg: float
     params: object        # SoftGraspParams the standing grip was judged with
-    curve: list           # [t, command, measured, load %, current A]
+    close: object         # feel_close.CloseResult
 
 
 class Skills:
-    def __init__(self, node, params, model, motion, hook, moveit):
-        """node: for logging and is_mock; params: the node's parameters (SimpleNamespace)."""
-        self.node, self.p, self.m, self.motion, self.hook, self.moveit = node, params, model, motion, hook, moveit
+    def __init__(self, node, params, model, motion, moveit, callback_group=None):
+        """node: for logging; params: the node's parameters (SimpleNamespace)."""
+        self.node, self.p, self.m, self.motion, self.moveit = node, params, model, motion, moveit
         p = params
         roll = math.radians(p.roll_limit_deg)
         common = dict(roll_limit=roll, max_tilt_deg=p.max_tilt_deg, allow_tilt=p.allow_tilt)
@@ -69,8 +71,12 @@ class Skills:
         self.press_planner = GraspPlanner(model, min_clearance=-p.sock_press_mm / 1000 - 0.0015, freeze_lift_tilt_deg=6.0, **common)
         self.press_planner._roll_map = self.planner._roll_map
         self.footprint = cl.HandFootprint(model)
-        self.make_feel, self.feel_name = sf.load_feel(p.feel_source)
         self.floor_nominal = math.radians(sg.gap_angle_deg(p.cube_edge_mm - 1.5, sg.SoftGraspParams()))
+        self.grip = RosGripper(node, motion, callback_group)
+        # never used as a `with` block: leaving it relaxes the grip, and the object is carried from one action to the next
+        self.hand = FeelClose(self.grip, CloseParams(
+            speed_deg_s=p.close_speed_deg_s, open_speed_deg_s=p.open_speed_deg_s, torque_limit=p.grip_torque_limit,
+            max_lead_deg=p.max_lead_deg, hold_lead_deg=p.hold_lead_deg), FeelParams(floor_deg=p.close_end_deg))
         self.bias = None
 
     # --- small things -------------------------------------------------------------------------------
@@ -112,6 +118,13 @@ class Skills:
         if not r.ok:
             raise MotionError(r.error)
 
+    def free_jaws(self, deg):
+        """Open the jaws, then give the gripper its torque back. When that cannot be shown to be safe the limit
+        stays low (FeelClose says so): the next pick lowers it anyway."""
+        self.gripper_to(deg)
+        self.hand.make_safe()
+        self.motion.gripper_floor = self.floor_nominal
+
     def line(self, points, speed, bias=None):
         """One move through `points` without stops, `speed` rad/s on the joint that moves furthest."""
         q = np.asarray(self.motion.q_arm(), float) - (0.0 if bias is None else bias)
@@ -125,11 +138,13 @@ class Skills:
     # --- plans ------------------------------------------------------------------------------------------
 
     def obstacles(self, others, xy):
-        """The other objects as boxes for the jaws; a sock counts smaller, brushing its edge does no harm."""
+        """The other objects as boxes for the jaws. Of a sock only the part round its grasp point: brushing the rest
+        does no harm, and its size is the extent of the whole sock, not centred on that point."""
         out = []
         for name, (xyz, size, yaw, kind) in others.items():
-            foot = float(max(size[0], size[1])) - (2 * self.p.sock_soft_mm / 1000 if kind == SOCK else 0.0)
-            out.append(cl.Obstacle(name, np.array(xyz[:2], float), float(yaw), float(max(size[2], 0.01)), max(0.01, foot)))
+            foot = float(max(size[0], size[1]))
+            foot = min(foot, self.p.sock_core_mm / 1000) if kind == SOCK else foot
+            out.append(cl.Obstacle(name, np.array(xyz[:2], float), float(yaw), float(max(size[2], 0.01)), foot))
         return cl.near(out, xy)
 
     def hovers(self, grasp_h, top):
@@ -152,14 +167,15 @@ class Skills:
         why = []
         # every variant straight down first: a leaning one costs seconds of planning, and grips worse
         for tilt in ((False, True) if p.allow_tilt else (False,)):
-            for name, turn, shift in variants_left(kind, used):
-                xy = shifted(obj.xy, shift)
+            for name, turn, shift in variants_left(kind, used, obj.second is not None):
+                at, yaw = obj.second if name == "second" else (obj.xy, obj.yaw)
+                xy = shifted(at, shift)
                 obst = self.obstacles(others, xy)
-                groups = [None] if name == "best" and kind == CUBE else self.pairs(close_yaws(kind, obj.yaw, turn))
+                groups = [None] if name == "best" and kind == CUBE else self.pairs(close_yaws(kind, yaw, turn))
                 for yaws in (groups[:1] if tilt else groups):
                     def plan_fn(open_deg, accept):
                         planner.allow_tilt = tilt
-                        return planner.plan_cube(xy, obj.yaw, math.radians(open_deg), hover[0], hover[-1], grasp_h, 0.01, 0.5,
+                        return planner.plan_cube(xy, yaw, math.radians(open_deg), hover[0], hover[-1], grasp_h, 0.01, 0.5,
                                                  close_yaws=yaws, cube_bottom=base, edge=2 * p.cube_grasp_height if kind == SOCK
                                                  else float(obj.size[2]), accept=accept)
                     plan, msg, _ = cl.plan_among(plan_fn, self.footprint, obst, full, min(full, p.min_open_deg),
@@ -228,8 +244,7 @@ class Skills:
         if self.height() >= self.p.clear_height:
             return False
         if not holding and math.degrees(self.motion.grip()) < self.p.cube_open_deg - 2:
-            self.gripper_to(self.p.cube_open_deg)
-            self.hook.restore()
+            self.free_jaws(self.p.cube_open_deg)
         up = self.rise_poses(self.p.clear_height - self.height() + 0.02)
         if not up:
             raise SortFail("error", "the hand is at the table and cannot go straight up from here")
@@ -237,30 +252,35 @@ class Skills:
         return True
 
     def transfer(self, goal, boxes, near=None, held=None, grip_deg=None):
-        """MoveIt move to a joint goal among `boxes` ({name: (xyz, size, yaw)}). When it finds nothing, once more
-        without the boxes within 9 cm of `near` (a crowded zone: the hover is above them anyway), and after
-        a start in collision once more from 3 cm higher. Returns the path."""
-        def show(b):
-            if held is None:
-                self.moveit.set_scene(b)
-            else:
-                self.moveit.set_scene(b, *self.held_box(held))
-        grip = None if grip_deg is None else math.radians(grip_deg)
-        show(boxes)
-        try:
-            path = self.moveit.plan(goal, grip=grip)
-        except MotionError as e:
-            if getattr(e, "start_collision", False):
-                up = self.rise_poses(0.03)
-                self.log(f"{e}: up {len(up) * 5} mm first")
-                if up:
-                    self.line(up, self.p.lift_speed)
-            elif near is None:
-                raise
-            else:
-                self.log(f"{e}: again without the objects next to the goal")
-            show({k: v for k, v in boxes.items() if near is None or np.linalg.norm(np.asarray(v[0])[:2] - near) > 0.09})
-            path = self.moveit.plan(goal, grip=grip)
+        """MoveIt move to a joint goal among `boxes` ({name: (xyz, size, yaw)}). Returns the path. When it finds none:
+        - something is touched before the move (a sock hangs from the jaws over a cube): from up to 3 cm higher, then
+          without the objects still touched; the table and the arm itself always count;
+        - without the boxes within 9 cm of `near` (a crowded zone: the hover is above them anyway)."""
+        def attempt():
+            self.moveit.set_scene(boxes, *(self.held_box(held) if held is not None else ()))
+            return self.moveit.plan(goal, grip=None if grip_deg is None else math.radians(grip_deg))
+        boxes, rose, crowd, k = dict(boxes), False, near is not None, 0
+        while True:
+            try:
+                path = attempt()
+                break
+            except PlanError as e:
+                k += 1
+                touched = set(boxes) & e.touching
+                if e.start_collision and not rose:
+                    rose, up = True, self.rise_poses(0.03)
+                    self.log(f"{e}: up {len(up) * 5} mm first")
+                    if up:
+                        self.line(up, self.p.lift_speed)
+                elif touched and k < 4:                 # as high as it goes: leaving is all that is left to do
+                    self.log(f"{e}: leaving without regard to {', '.join(sorted(touched))}")
+                    boxes = {n: v for n, v in boxes.items() if n not in touched}
+                elif crowd:
+                    crowd = False
+                    self.log(f"{e}: again without the objects next to the goal")
+                    boxes = {n: v for n, v in boxes.items() if np.linalg.norm(np.asarray(v[0])[:2] - near) > 0.09}
+                else:
+                    raise
         self.moveit.execute(path)
         return path
 
@@ -326,8 +346,7 @@ class Skills:
     def back_up(self, plan, i, wait_open=None):
         """From descent point i to the hover, the way the plan came (tilted grasps: along the jaw axis)."""
         if wait_open is not None:
-            self.gripper_to(wait_open)
-            self.hook.restore()
+            self.free_jaws(wait_open)
         self.line(plan.retreat_poses(i), self.p.lift_speed, bias=self.bias)
 
     # --- the closing move -------------------------------------------------------------------------------------
@@ -335,62 +354,36 @@ class Skills:
     def prepare_grip(self):
         """At the hover, before anything is between the jaws: the low torque limit, confirmed by readback. Only then may
         the gripper be commanded below the width of what it holds."""
-        self.hook.set_grasp_limit(self.p.grip_torque_limit)
-        if not self.hook.enabled:
-            raise SortFail("error", "grip_torque_limit must be > 0: the closing goes below the object's width")
-        ok, why = self.hook.lower(is_mock=self.node.is_mock is True)
-        if not ok:
-            raise SortFail("error", f"{why}: not closing the jaws")
+        self.hand.lowered = True                 # from the first publish on, whatever the readback says
+        if not self.grip.set_limit(self.p.grip_torque_limit):
+            raise SortFail("error", "the low gripper torque limit is not confirmed: not closing the jaws")
         self.motion.gripper_floor = math.radians(self.p.close_end_deg)
-        return why
+        return f"gripper torque limit {self.p.grip_torque_limit:.0f} (x0.1 %) confirmed"
 
-    def close(self, kind) -> Grip:
-        """Close slowly to close_end_deg or until the jaws are held back, with the feel watching; then hold."""
+    def close(self) -> Grip:
+        """Brisk to close_slow_from_deg, then FeelClose down to a firm grip or the floor. The object stays held, the
+        torque limit stays low until free_jaws()."""
         p = self.p
-        feel = self.make_feel()
-        # the servo trails a fast ramp by a few degrees: there, and until that has settled, the watch is wider
-        stop, stop_fast = sf.BlockWatch(p.max_blocked_deg), sf.BlockWatch(3 * p.max_blocked_deg)
-        start = math.degrees(self.motion.grip())
-        traj = sf.closing_trajectory(start, p.close_end_deg, p.close_slow_from_deg, p.close_speed_deg_s, p.open_speed_deg_s)
-        curve, blocked = [], False
-        t0 = last = time.monotonic()
-        t_slow = traj[0][2] + 0.3 if start > p.close_slow_from_deg + 1.0 else 0.0
-        gh = self.motion.send_async("gripper", [[math.radians(a)] for a, _, _ in traj], [t for _, _, t in traj],
-                                    velocities=[[math.radians(v)] for _, v, _ in traj])
-        done, done_at = gh.get_result_async(), None
-        while not blocked and time.monotonic() - t0 < traj[-1][2] + 3.0:
-            self.motion.check_cancel()
-            for s in self.motion.samples_since("gripper", last):
-                last = s.t
-                cmd, meas = math.degrees(s.ref["gripper"]), math.degrees(s.fb["gripper"])
-                cur = self.motion.gripper_current_ma(0.05) / 1000
-                row = (s.t - t0, cmd, meas, self.motion.gripper_load(), cur)
-                curve.append(row)
-                if row[0] < t_slow:
-                    blocked = stop_fast.update(cmd, meas)
-                else:                                         # also the feel's baseline is the slow part only
-                    feel.update(*row)
-                    blocked = stop.update(cmd, meas) or bool(getattr(feel, "firm", False))
-                if blocked:
-                    break
-            if done.done():
-                done_at = done_at or time.monotonic()
-                if time.monotonic() - done_at > 0.3:
-                    break
-            time.sleep(0.005)
-        result = feel.result()
-        cmd, meas = self.grip_sample()
-        # hold as what it felt like; unsure: as what the camera said
-        hold_as = result.label if result.label in (CUBE, SOCK) else kind
-        hold = sf.hold_command(hold_as, cmd, meas, p.close_end_deg, {CUBE: p.cube_squeeze_deg, SOCK: p.sock_squeeze_deg})
-        self.motion.run("gripper", [[math.radians(hold)]], times=[0.15], settle=False)
-        self.pause(0.4)
+        if self.grip_sample()[1] > p.close_slow_from_deg + 1.0:
+            self.motion.run("gripper", [[math.radians(p.close_slow_from_deg)]], settle=False,
+                            times=[(self.grip_sample()[1] - p.close_slow_from_deg) / p.open_speed_deg_s + 0.2])
+            self.pause(0.2)
+        try:
+            r = self.hand.close()
+        except FeelError as e:
+            raise SortFail("error", f"closing: {e}")
         P = sg.SoftGraspParams(held_current_ma=p.held_current_ma)
+        if r.stopped_by in ("telemetry", "torque_limit"):
+            raise SortFail("error", f"the close was stopped: {r.stopped_by}")
+        if math.isnan(r.hold_deg):
+            cmd, g = self.grip_sample()
+            return Grip(r.feel, False, f"nothing stopped the jaws ({g:.1f} deg)", cmd, g, P, r)
+        self.pause(0.3)
         _, g = self.grip_sample()
-        held, why = sg.held(g, hold, P, self.motion.gripper_current_ma(0.3))
+        held, why = sg.held(g, r.hold_deg, P, self.motion.gripper_current_ma(0.3))
         if g > p.close_slow_from_deg:
             held, why = False, f"the jaws stopped at {g:.0f} deg, wider than anything to pick"
-        return Grip(result, held, why, hold, g, P, curve)
+        return Grip(r.feel, held, why, r.hold_deg, g, P, r)
 
     def still_held(self, held):
         """(held?, why) of the standing grip now."""
@@ -402,9 +395,7 @@ class Skills:
 
     def release(self, plan, i, deg, back_mm):
         """Open the jaws, give the servo its normal torque back, and leave upwards."""
-        self.gripper_to(deg)
-        self.hook.restore()
-        self.motion.gripper_floor = self.floor_nominal
+        self.free_jaws(deg)
         # a cube: draw the fixed jaw off its face before rising, or it gets pushed
         up = self.planner.backed_retreat(plan, math.radians(deg), back_mm / 1000, 0.035, i)
         self.line(up, self.p.lift_speed, bias=self.bias)

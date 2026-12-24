@@ -4,5 +4,5 @@ table_sort:
   ros__parameters:
     cube_zone_cm: [17.0, -14.0]       # base_link
     sock_zone_cm: [10.0, 25.0]
-    grip_torque_limit: 300.0          # 0.1 % units; paper cubes: 200.0
-    feel_source: auto                 # feel.py when it is installed, else the simple stand-in
+    object_offset_mm: [0.0, 0.0]      # the camera turned ~0.3 deg since its calibration: 3-7 mm may be needed here
+    hold_lead_deg: 1.5                # grip while carrying; raise it (<= 3.5) when socks fall out on the way

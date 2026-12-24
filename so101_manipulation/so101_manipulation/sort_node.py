@@ -42,7 +42,6 @@ from so101_manipulation_interfaces.action import LookTable, PickObject, PlaceObj
 from . import sort_book as sb
 from . import sort_log
 from . import soft_grasp as sg
-from .hooks import GripperTorqueLimitHook
 from .kinematics import ArmModel
 from .motion import Canceled, Motion, MotionError
 from .moveit_client import MoveItClient
@@ -70,24 +69,25 @@ PARAMS = {
     "max_place_failures": (3, "failed places in a row before the run asks for help (something stays in the jaws)"),
     # looking
     "look_deg": ([0.0, -74.3, 41.4, 90.0, -85.0], "arm pose that leaves the table free for the top camera"),
-    "look_settle_s": (0.5, "after the arm stops, detections younger than this do not count"),
-    "look_wait_s": (4.0, "look at most this long"),
-    "look_min_messages": (8, "/table_objects messages to see before the table counts as clear"),
-    "fresh_score": (0.5, "a detection below this score is a memory, not a sighting"),
-    "confirm_s": (1.5, "over the zone: wait at most this long for the camera to say the object left its place"),
+    "look_settle_s": (0.3, "images taken earlier than this after the arm stopped do not count"),
+    "look_wait_s": (6.0, "look at most this long; it ends as soon as every listed object was seen in new images"),
+    "look_min_images": (2, "images an object must be seen in"),
+    "camera_delay_s": (1.5, "longest time from an image to its /table_objects message (~1 s seen under load) (TBM)"),
+    "min_score": (0.2, "detections below this score are ignored (real tag cubes come with 0.36-0.44)"),
+    "object_offset_mm": ([0.0, 0.0], "added to every detected x, y: corrects a camera that turned since its calibration (TBM)"),
+    "confirm_s": (2.5, "over the zone: wait at most this long for the camera to say the object left its place"),
     "feel_trust": (0.7, "the fingers overrule the camera from this confidence on (TBM)"),
-    "feel_source": ("auto", "auto (feel.py when it is installed), feel, simple"),
     # grasp
     "hover_height": (0.07, "fixed jaw tip above the table before the descent [m]"),
     "cube_open_deg": (30.0, "jaw opening for a cube (~53 mm)"),
-    "sock_open_deg": (55.0, "jaw opening for a sock (~87 mm), also to let go of it (TBM)"),
+    "sock_open_deg": (55.0, "jaw opening for a sock (~87 mm; fabric of 63-75 mm seen), also to let go of it (TBM)"),
     "min_open_deg": (24.5, "smallest opening tried when a neighbour is in the way"),
     "cube_edge_mm": (30.0, "nominal cube edge"),
     "cube_grasp_height": (0.011, "fixed jaw tip above the table when a cube is gripped [m]"),
     "sock_press_mm": (6.0, "the descent to a sock may be commanded this far under the table (TBM; so101_touch goes to 12)"),
     "sock_release_height": (0.035, "fixed jaw tip above the table (or the pile) when a sock is let go [m] (TBM)"),
     "sock_hang": (0.04, "a held sock reaches this far under the jaw tips [m] (TBM)"),
-    "sock_soft_mm": (10.0, "a sock's box shrinks by this per side as an obstacle for the jaws"),
+    "sock_core_mm": (50.0, "of a neighbouring sock the jaws keep clear of this much round its grasp point"),
     "clutter_margin_mm": (4.0, "smallest distance of the hand to another object on the way down"),
     "allow_tilt": (True, "lean the jaws where straight down does not reach"),
     "max_tilt_deg": (30.0, "largest lean"),
@@ -105,11 +105,10 @@ PARAMS = {
     "close_slow_from_deg": (40.0, "slow closing, watched by the feel, from here on (67 mm gap)"),
     "close_speed_deg_s": (6.0, "slow closing speed; feel.py is made for this speed"),
     "open_speed_deg_s": (40.0, "opening, and closing above close_slow_from_deg"),
-    "max_blocked_deg": (3.5, "the closing ends once the jaws are this far behind their command (TBM)"),
-    "cube_squeeze_deg": (4.0, "hold command this far under where a cube stopped the jaws"),
-    "sock_squeeze_deg": (4.0, "the same for a sock (TBM)"),
-    "grip_torque_limit": (300.0, "gripper torque limit while closing and holding, 0.1 % units (paper cubes: 200)"),
-    "torque_limit_required": (True, "refuse to close when the limit cannot be confirmed (skipped on mock hardware)"),
+    "max_lead_deg": (3.5, "the closing ends once the jaws are this far behind their command, whatever the feel says"),
+    "hold_lead_deg": (1.5, "hold and carry with the command this far below where the jaws stopped; larger = firmer, at most "
+                           "max_lead_deg (TBM: too weak shows as drops in the carry)"),
+    "grip_torque_limit": (200.0, "gripper torque limit from the hover to the release, 0.1 % units (<= 300)"),
     "held_current_ma": (12.0, "gripper current that means something is squeezed (13-20 mA measured, empty 6); the simulated "
                               "servo invents 35 mA for empty jaws, so the mock launch raises it"),
     "drop_confirm_s": (0.25, "empty jaws for this long = dropped"),
@@ -137,11 +136,11 @@ class SortNode(Node):
         self.is_mock = None
         self.model = ArmModel()
         self.motion = Motion(self, self.cg, roll_limit=math.radians(p.roll_limit_deg))
-        hook = GripperTorqueLimitHook(self, self.motion, p.grip_torque_limit, required=p.torque_limit_required)
         self.moveit = MoveItClient(self, self.motion, self.cg, p.velocity_scale, p.acceleration_scale, p.ompl_plans)
-        self.arm = Skills(self, p, self.model, self.motion, hook, self.moveit)
+        self.arm = Skills(self, p, self.model, self.motion, self.moveit, self.cg)
         self.motion.gripper_floor = self.arm.floor_nominal
-        self.table = sb.ObjectTable(p.fresh_score)
+        self.table = sb.ObjectTable(p.min_score, p.camera_delay_s, int(p.look_min_images))
+        self.to_monotonic = time.monotonic() - self.get_clock().now().nanoseconds * 1e-9
         self.lock = threading.Lock()
         self.new_book()
         self.held = None                 # dict of what is between the jaws
@@ -168,7 +167,7 @@ class SortNode(Node):
                                                 ("place", PlaceObject, self.place))]
         self.publish_state()
         self.get_logger().info(f"ready{' (DRY: ' + str(p.dry_height * 100) + ' cm up, jaws stay open)' if p.dry else ''}: cubes "
-                               f"to {list(p.cube_zone_cm)}, socks to {list(p.sock_zone_cm)} cm; touch: {self.arm.feel_name}")
+                               f"to {list(p.cube_zone_cm)}, socks to {list(p.sock_zone_cm)} cm")
 
     # --- inputs and state -----------------------------------------------------------------------------
 
@@ -190,15 +189,23 @@ class SortNode(Node):
         if m.header.frame_id not in ("", "base_link"):
             self.get_logger().error(f"{self.p.objects_topic} is in {m.header.frame_id}, not base_link: ignored", throttle_duration_sec=5.0)
             return
-        now, seen = time.monotonic(), []
+        now, seen, off = time.monotonic(), [], np.array([*self.p.object_offset_mm, 0.0]) / 1000
+
+        def pose(p):
+            return np.array([p.position.x, p.position.y, p.position.z]) + off, 2 * math.atan2(p.orientation.z, p.orientation.w)
         for d in m.detections:
             if not d.results or not d.id:
                 continue
-            h, c, s = d.results[0].hypothesis, d.bbox.center, d.bbox.size
+            h, s = d.results[0].hypothesis, d.bbox.size
             if h.class_id not in (sb.CUBE, sb.SOCK):
                 continue
-            seen.append(sb.Seen(d.id, h.class_id, np.array([c.position.x, c.position.y, c.position.z]),
-                                2 * math.atan2(c.orientation.z, c.orientation.w), np.array([s.x, s.y, s.z]), float(h.score), now))
+            taken = (d.header.stamp.sec + d.header.stamp.nanosec * 1e-9) + self.to_monotonic
+            xyz, yaw = pose(d.bbox.center)
+            second = None
+            if h.class_id == sb.SOCK and len(d.results) > 1:
+                at, turn = pose(d.results[1].pose.pose)
+                second = (at[:2], turn)
+            seen.append(sb.Seen(d.id, h.class_id, xyz, yaw, np.array([s.x, s.y, s.z]), float(h.score), min(taken, now), second))
         with self.lock:
             self.table.update(now, seen)
 
@@ -213,6 +220,11 @@ class SortNode(Node):
         if held is None or held.get("dry") or self.drop_reason or self.phase in ("grasp", "release", "retreat"):
             self.drop_watch.reset()
             return
+        at = self.arm.hand_xy()
+        if at is None or np.linalg.norm(at - held["xy"]) < 0.12:
+            held["away_since"] = None                         # the hand hides the place it was taken from
+        elif held.get("away_since") is None:
+            held["away_since"] = time.monotonic()
         if self.drop_watch.update(time.monotonic(), self.arm.lost(held)) and self.held is held:
             why = f"{held['id']} fell out of the jaws ({self.phase or 'idle'})"
             self.get_logger().error(why)
@@ -305,11 +317,13 @@ class SortNode(Node):
             resp.message = "no /joint_states or controllers"
         elif self.is_mock is None:
             resp.message = "no /robot_description yet"
+        elif self.p.dry is False and not math.isfinite(self.arm.grip.age()):
+            resp.message = "no gripper telemetry (/gripper_controller/controller_state)"
         else:
             self.new_book()
             if self.log is not None:
                 self.log.end(result="superseded")
-            self.log = sort_log.RunLog(self.p.runs_dir, dry=self.p.dry, mock=self.is_mock, feel=self.arm.feel_name,
+            self.log = sort_log.RunLog(self.p.runs_dir, dry=self.p.dry, mock=self.is_mock,
                                        params={k: v for k, v in vars(self.p).items() if k != "runs_dir"})
             self.stopped = False
             resp.success, resp.message = True, self.log.path
@@ -325,7 +339,7 @@ class SortNode(Node):
             self.log.end(result="stopped", **self.totals())
         resp.success = not self.busy.locked()
         resp.message = ("stopped" if resp.success else "still stopping") + (
-            f"; {self.held['id']} is still in the jaws" if self.held and not self.held.get("dry") else "")
+            f"; {self.held['id']} is still in the jaws, gripper torque limit left low" if self.held and not self.held.get("dry") else "")
         self.publish_state()
         return resp
 
@@ -383,29 +397,35 @@ class SortNode(Node):
         self.enter("clear")
         if self.arm.ensure_clear(held is not None):
             self.enter("clear", "the hand was at the table: moved straight up")
+        if held is None and self.arm.hand.lowered:            # after a drop or a stop
+            self.arm.free_jaws(p.cube_open_deg)
         self.enter("transit")
         path = self.arm.transfer(np.radians(p.look_deg), self.boxes(), held=held)
         self.enter("transit", f"look pose by {path.planner}")
         self.enter("look")
         since = time.monotonic() + p.look_settle_s
-        end, snap = since + p.look_wait_s, {}
+        end = since + p.look_wait_s
+        ours = held["id"] if held is not None and not held.get("dry") else None
         while True:
             self.arm.pause(0.1)
             with self.lock:
-                n = self.table.messages_since(since)
-                snap = self.table.snapshot(since)
-                # everything reported right now is also settled
-                pending = [k for k, q in self.table.tracks.items() if q[-1].t > since and q[-1].score >= p.fresh_score and k not in snap]
-            if (n >= p.look_min_messages and not pending) or time.monotonic() > end:
+                seen, unsettled, hidden = self.table.look(since)
+                clock = self.table.clock
+            for d in (seen, unsettled, hidden):
+                d.pop(ours, None)
+            if (clock > since + 0.4 and not unsettled and not hidden) or time.monotonic() > end:
                 break
-        if n < p.look_min_messages:
-            raise SortFail("error", f"only {n} messages on {p.objects_topic} in {p.look_wait_s:.0f} s: is the camera side running?")
-        if held is not None and not held.get("dry"):
-            snap.pop(held["id"], None)
-        self.world = snap
+        if clock < since:
+            raise SortFail("error", f"nothing new on {p.objects_topic} in {p.look_wait_s:.0f} s: is the camera side running?")
+        snap = {**seen, **unsettled}
+        self.world = {**hidden, **snap}                       # hidden ones stay in the way, but are not picked
         self.check_placed(snap)
         todo, done, skipped = self.book.split(snap)
         nxt = self.book.next(snap) if self.picks < p.max_picks else None
+        unseen = [o.id for o in self.book.split(hidden)[0]]
+        if nxt is None and held is None and (unseen or (not snap and self.book.placed)):
+            raise SortFail("error", (f"{', '.join(unseen)} listed, but in no new image" if unseen else
+                                     "not even what was put down is seen") + ": camera blocked or stopped?")
         res.holding = held is not None
         res.table_clear = nxt is None and held is None
         res.remaining, res.sorted, res.skipped = len(todo), len(done), len(skipped)
@@ -413,6 +433,7 @@ class SortNode(Node):
             res.object_id, res.class_id = nxt.id, self.book.kind_of(nxt)
             res.attempt = self.book.history(nxt).attempts + 1
         res.message = (f"{len(todo)} to sort, {len(done)} sorted, {len(skipped)} given up"
+                       + (f", not in view: {', '.join(unseen)}" if unseen else "")
                        + (f"; next {nxt.id} ({res.class_id}), attempt {res.attempt}" if nxt is not None else ""))
         self.enter("look", res.message)
 
@@ -421,7 +442,7 @@ class SortNode(Node):
         c, self.to_check = self.to_check, None
         if c is None:
             return
-        near = [o for o in snap.values() if np.linalg.norm(o.xy - c["xy"]) < 0.08]
+        near = [o for o in snap.values() if np.linalg.norm(o.xy - c["xy"]) < 0.05 + self.book.reach(o)]
         best = min(near, key=lambda o: np.linalg.norm(o.xy - c["xy"])) if near else None
         self.log.write("placed_check", object=c["id"], seen=best is not None, seen_as=best and best.id,
                        error_mm=best and np.linalg.norm(best.xy - c["xy"]) * 1000)
@@ -499,12 +520,13 @@ class SortNode(Node):
         if d.contact:
             arm.ease(plan, d)
         self.enter("grasp")
-        g = arm.close(kind)
+        g = arm.close()
         f = g.feel
         v = sb.judge(kind, f.label, f.confidence, g.held, p.feel_trust)
         rec.update(label_feel=f.label, confidence=f.confidence, features=f.features, contradiction=v.kind not in ("", obj.kind),
-                   grip={"held": g.held, "command_deg": g.command_deg, "measured_deg": g.measured_deg, "why": g.why})
-        self.save_curve(obj.id, f.label, g.curve)
+                   grip={"held": g.held, "command_deg": g.command_deg, "measured_deg": g.measured_deg, "why": g.why,
+                                                                              "stopped_by": g.close.stopped_by, "feel_why": f.why})
+        self.save_curve(obj.id, f.label, g.close.samples)
         self.enter("grasp", f"{v.why}; grip: {g.why}")
         if not v.held:
             self.enter("retreat")
@@ -548,6 +570,9 @@ class SortNode(Node):
         h = next((h for h in self.book.items if h.id == held["id"]), None)
         if h is not None:
             h.drops += 1
+            at = self.arm.hand_xy()
+            if at is not None:
+                h.xy = at                                      # the camera may give it a new id where it lies now
             h.attempts = max(0, h.attempts - 1)            # the grasp itself worked: counted as a drop only
         self.place_failures = 0
         self.let_go()
@@ -632,7 +657,8 @@ class SortNode(Node):
         since = time.monotonic()
         while True:
             with self.lock:
-                left = self.table.left_place(held["id"], held["xy"], since, self.arm.hand_xy(), time.monotonic())
+                left = self.table.left_place(held["id"], held["xy"], held.get("away_since"), time.monotonic(),
+                                             0.07 if held["kind"] == sb.SOCK else 0.04)
             if left != sb.UNKNOWN or time.monotonic() - since > self.p.confirm_s or self.drop_reason:
                 return left
             self.arm.pause(0.1)
@@ -661,6 +687,8 @@ def main():
             pass
         node.on_stop(None, Trigger.Response())
         node.motion.stop_all()
+        if node.held is None:
+            node.arm.hand.make_safe()
     finally:
         ex.shutdown(2.0)
         node.destroy_node()

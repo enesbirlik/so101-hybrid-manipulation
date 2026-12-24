@@ -21,7 +21,7 @@ import numpy as np
 from geometry_msgs.msg import Pose
 from moveit_msgs.msg import (AttachedCollisionObject, CollisionObject, Constraints, JointConstraint, MoveItErrorCodes,
                              PlanningScene)
-from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan
+from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetStateValidity
 from shape_msgs.msg import SolidPrimitive
 
 from .kinematics import ARM, BASE, GRIPPER, HAND, within_limits
@@ -33,9 +33,9 @@ CODES = {v: k for k, v in vars(MoveItErrorCodes).items() if k.isupper() and isin
 
 
 class PlanError(MotionError):
-    def __init__(self, message, start_collision=False):
+    def __init__(self, message, start_collision=False, touching=()):
         super().__init__(message)
-        self.start_collision = start_collision
+        self.start_collision, self.touching = start_collision, set(touching)      # touching: names of the bodies
 
 
 @dataclass
@@ -78,11 +78,12 @@ class MoveItClient:
         self.ompl_plans, self.planning_time = int(ompl_plans), planning_time
         self.max_start_error = max_start_error
         self.plan_client = node.create_client(GetMotionPlan, "/plan_kinematic_path", callback_group=callback_group)
+        self.state_client = node.create_client(GetStateValidity, "/check_state_validity", callback_group=callback_group)
         self.scene_client = node.create_client(ApplyPlanningScene, "/apply_planning_scene", callback_group=callback_group)
         self.shown, self.attached = set(), False
 
     def ready(self, timeout=5.0) -> bool:
-        return self.plan_client.wait_for_service(timeout) and self.scene_client.wait_for_service(timeout)
+        return self.plan_client.wait_for_service(timeout) and self.state_client.wait_for_service(timeout) and self.scene_client.wait_for_service(timeout)
 
     def call(self, client, request, timeout):
         """Service call that a cancel interrupts (nothing moves while planning)."""
@@ -158,6 +159,15 @@ class MoveItClient:
         times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in t.points]
         return JointPath(pts, vel, times, f"{pipeline.split('_')[0]} {planner}", path_length(pts)), ""
 
+    def touching(self, q, grip) -> list:
+        """[(body, body)] in contact with the arm at these joints."""
+        req = GetStateValidity.Request(group_name="arm")
+        req.robot_state.is_diff = True               # keeps the attached object
+        req.robot_state.joint_state.name = ARM + [GRIPPER]
+        req.robot_state.joint_state.position = [float(v) for v in q] + [float(grip)]
+        res = self.call(self.state_client, req, 5.0)
+        return [] if res.valid else [(c.contact_body_1, c.contact_body_2) for c in res.contacts]
+
     def plan(self, goal, velocity=None, grip=None) -> JointPath:
         """Collision-free path from where the arm is to the joint goal. `grip` [rad]: plan with the jaws at this
         angle (they are opening meanwhile) instead of the measured one."""
@@ -172,8 +182,10 @@ class MoveItClient:
         if path is not None:
             return path
         tried = [f"PTP {code}"]
-        if code == "START_STATE_IN_COLLISION":
-            raise PlanError("the arm's present pose touches something in the planning scene", start_collision=True)
+        hits = self.touching(start, grip)            # the planners answer a plain FAILURE to that
+        if hits:
+            raise PlanError("in contact before the move: " + ", ".join(sorted({" - ".join(h) for h in hits})),
+                            start_collision=True, touching={n for h in hits for n in h})
         found = []
         for _ in range(self.ompl_plans):
             path, code = self.request("ompl", "RRTConnect", start, grip, goal, v)

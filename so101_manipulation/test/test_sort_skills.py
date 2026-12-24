@@ -18,9 +18,11 @@ MODEL = ArmModel()
 
 
 def skills(**kw):
-    p = SimpleNamespace(**{**{k: v[0] for k, v in PARAMS.items()}, "feel_source": "simple", **kw})
+    p = SimpleNamespace(**{**{k: v[0] for k, v in PARAMS.items()}, **kw})
     motion = SimpleNamespace(roll_limit=math.pi / 2, check_cancel=lambda: None, q_arm=lambda: np.radians([0, -74.3, 41.4, 90.0, -85.0]), grip=lambda: 0.5)
-    return sk.Skills(None, p, MODEL, motion, None, None)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(sk, "RosGripper", lambda *_: None)
+        return sk.Skills(None, p, MODEL, motion, None)
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +31,7 @@ def arm():
 
 
 def obj(kind, x, y, yaw=0.0):
-    size = [0.03, 0.03, 0.03] if kind == "cube" else [0.09, 0.06, 0.035]
+    size = [0.03, 0.03, 0.03] if kind == "cube" else [0.106, 0.178, 0.025]
     return sb.Seen(f"{kind}_1", kind, np.array([x / 100, y / 100, size[2] / 2]), math.radians(yaw), np.array(size), 0.9, 0.0)
 
 
@@ -49,6 +51,23 @@ def test_cube_grasp_stays_above_the_table_and_retry_differs(arm):
     a, first = arm.plan_pick(obj("cube", 22, 2, 45), "cube", [], {})
     b, second = arm.plan_pick(obj("cube", 22, 2, 45), "cube", [first], {})
     assert lowest(a, arm, a.open_deg) >= 3.0 - 1e-6 and second != first
+
+
+def test_second_best_grasp_is_the_first_retry(arm):
+    o = obj("sock", 19.1, -8.0, 75)
+    o.second = (np.array([0.174, -0.064]), math.radians(30))
+    plan, name = arm.plan_pick(o, "sock", ["best"], {})
+    assert name == "second" and np.linalg.norm(plan.centre_xy - o.second[0]) < 0.005
+
+
+def test_real_layout_leaves_room_for_the_jaws(arm):
+    """2026-12-24: cube_52 between two socks whose extents overlap it."""
+    o = {"cube_52": obj("cube", 18.5, 0.6, 3), "cube_53": obj("cube", 27.0, 1.1), "sock_1": obj("sock", 19.1, -8.0, 75),
+         "sock_2": obj("sock", 17.2, 9.8, -60)}
+    for k, v in o.items():
+        others = {n: (w.xyz, w.size, w.yaw, w.kind) for n, w in o.items() if n != k}
+        _, name = arm.plan_pick(v, v.kind, [], others)
+        assert name == "best", k
 
 
 def test_dry_keeps_the_hand_high():

@@ -2,8 +2,10 @@
 """FAKE table for mock runs of the sorting task: cubes and socks that can be missed, dropped and mistaken.
 
 Needs the simulated servos (use_mock_hardware:=true sim_servo:=true). It follows the arm on /joint_states and plays
-  /table_objects  what the top camera node would say (vision_msgs/Detection3DArray, 5 Hz): a cube under the hand
-                  vanishes, a sock under the hand keeps its last pose with a falling score
+  /table_objects  what the top camera node says (so101_perception, table_objects_node.py): images are `delay_s` old
+                  when they arrive, a thing under the hand is repeated with its last pose, the stamp of that image and
+                  a falling score, one that is gone from plain view is dropped after 1 s; a sock has a second-best
+                  grasp, the size of the whole sock, and a new id once it has been moved
   /sim/blocked    what the servos would feel: jaws stopped by a cube, slowed by a sock, the hand on the table
 so the sorting node runs the same code as on the real arm.
 
@@ -18,6 +20,8 @@ It refuses to run on ROS domain 0: the real arm lives there and would go for obj
 import json
 import math
 import os
+from collections import deque
+from statistics import median
 
 import numpy as np
 import rclpy
@@ -29,12 +33,14 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 
 from .kinematics import ARM, GRIPPER, ArmModel
 
-SIZE = {"cube": (0.03, 0.03, 0.03), "sock": (0.09, 0.06, 0.035)}
+SIZE = {"cube": (0.03, 0.03, 0.03), "sock": (0.106, 0.178, 0.025)}      # the socks of 2026-12-24
+SCORE = {"cube": 0.4, "sock": 0.85}                                      # and their usual scores
+# where the things lay on 2026-12-24, with one fault each
 SCENARIO = [
-    {"id": "cube_53", "truth": "cube", "x": 22, "y": 2, "yaw": 20, "miss": [3.0, 2.5]},
-    {"id": "sock_1", "truth": "sock", "x": 20, "y": 12, "yaw": 60, "drop_cm": 5},
-    {"id": "cube_9", "truth": "sock", "x": 26, "y": -5, "yaw": 100, "class": "cube"},
-    {"id": "cube_54", "truth": "cube", "x": 17, "y": -4, "yaw": 0, "never": True},
+    {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [2.0, 2.5]},
+    {"id": "sock_1", "truth": "sock", "x": 19.1, "y": -8.0, "yaw": 75, "drop_cm": 5},
+    {"id": "cube_9", "truth": "sock", "x": 17.2, "y": 9.8, "yaw": -60, "class": "cube"},
+    {"id": "cube_52", "truth": "cube", "x": 18.5, "y": 0.6, "yaw": 3, "never": True},
 ]
 
 
@@ -44,12 +50,12 @@ class Thing:
         self.kind = d.get("class", self.truth)
         self.xy = np.array([d["x"], d["y"]], float) / 100
         self.yaw = math.radians(d.get("yaw", 0.0))
-        self.size = np.array(SIZE[self.truth])
+        self.size = np.array(SIZE[self.kind])
         self.miss = np.array(d.get("miss", [0, 0]), float) / 100
         self.drop_m, self.never = d.get("drop_cm", 0) / 100, bool(d.get("never"))
         # jaw angle at which it is touched: gap = 13 mm + 1.35 mm/deg. A bunched sock is ~45 mm thick
         self.contact = ((30.0 if self.truth == "cube" else 45.0) - 13.0) / 1.35
-        self.seen_at, self.score = None, 0.9
+        self.seen, self.last, self.gone_at = None, None, None      # (pose at) and time of the last image it was in
 
     def blocked_at(self, command):
         """Where the jaws stop for this command [deg]: a cube at its width, a sock gives way."""
@@ -71,12 +77,17 @@ class FakeSortWorld(Node):
         self.create_subscription(JointTrajectoryControllerState, "/gripper_controller/controller_state", self.on_gripper, 20)
         self.pub = self.create_publisher(Detection3DArray, "/table_objects", 10)
         self.block = self.create_publisher(JointState, "/sim/blocked", 10)
-        self.create_timer(0.2, self.look)
+        self.delay_s = float(self.declare_parameter("delay_s", 1.0).value)
+        self.images, self.commands, self.socks = deque(), deque(maxlen=5), 10
+        self.create_timer(0.25, self.take_image)
+        self.create_timer(0.2, self.publish)
         self.get_logger().info("FAKE table: " + ", ".join(f"{t.id} ({t.truth})" for t in self.things))
 
     def on_gripper(self, m):
         if m.reference.positions:
-            self.command = math.degrees(m.reference.positions[0])
+            # a new goal reports the measured angle as its command for one cycle: a servo does not notice that
+            self.commands.append(math.degrees(m.reference.positions[0]))
+            self.command = median(self.commands)
 
     def on_js(self, m):
         d = dict(zip(m.name, m.position))
@@ -110,7 +121,7 @@ class FakeSortWorld(Node):
         for t in self.things:
             r = t.xy - self.mid[:2]
             along, across = abs(float(r @ u)), abs(float(r @ [-u[1], u[0]]))
-            inside = along < max(gap / 2, 0.012) and across < (0.012 if t.truth == "cube" else 0.03) and tip < 0.6 * t.size[2]
+            inside = along < max(gap / 2, 0.012) and across < (0.012 if t.truth == "cube" else 0.05) and tip < 0.018
             if self.grip > t.contact or not self.command < t.contact:
                 continue
             if inside and not t.never:
@@ -129,10 +140,16 @@ class FakeSortWorld(Node):
         if t.drop_m and way > t.drop_m:
             t.drop_m = 0.0
             self.get_logger().info(f"[fake] {t.id} falls at ({t.xy[0] * 100:.1f}, {t.xy[1] * 100:.1f}) cm")
-            self.held = None
+            self.let_go()
         elif self.grip > t.contact + 2:
             self.get_logger().info(f"[fake] {t.id} released at ({t.xy[0] * 100:.1f}, {t.xy[1] * 100:.1f}) cm, tip {tip * 100:.1f} cm up")
-            self.held = None
+            self.let_go()
+
+    def let_go(self):
+        if self.held.id.startswith("sock"):              # the tracker loses it on the way
+            self.socks += 1
+            self.held.id = f"sock_{self.socks}"
+        self.held = None
 
     def table(self, out):
         """The hand on the table: shoulder_lift and elbow_flex stay where they were when it touched."""
@@ -151,30 +168,52 @@ class FakeSortWorld(Node):
             out.position.append(at)
             out.effort.append(side)
 
-    def look(self):
+    def take_image(self):
+        """(time, {thing: pose or None = hidden}); a thing that is missing is not in the picture."""
         if self.q is None:
             return
-        msg = Detection3DArray()
-        msg.header.frame_id, msg.header.stamp = "base_link", self.get_clock().now().to_msg()
+        seen = {}
         for t in self.things:
-            spot = t.xy if t.seen_at is None else t.seen_at
-            under = np.linalg.norm(self.mid[:2] - spot) < 0.09 and self.mid[2] < 0.10
-            if under and t.kind == "sock" and t.seen_at is not None:
-                t.score -= 0.03                      # hidden: the last pose, less and less sure
-                if t.score < 0.2:
-                    continue
-            elif under or self.held is t:
-                continue                             # a tag under the hand is not seen, nor is a thing in the hand on the table
-            else:
-                t.score, t.seen_at = 0.9, t.xy + t.miss + self.rng.normal(0, 0.001, 2)
-            d = Detection3D()
-            d.header, d.id = msg.header, t.id
-            h = ObjectHypothesisWithPose()
-            h.hypothesis.class_id, h.hypothesis.score = t.kind, float(t.score)
-            d.results = [h]
-            c = d.bbox.center
-            c.position.x, c.position.y, c.position.z = float(t.seen_at[0]), float(t.seen_at[1]), float(t.size[2] / 2)
-            c.orientation.z, c.orientation.w = math.sin(t.yaw / 2), math.cos(t.yaw / 2)
+            spot = t.xy if t.seen is None else t.seen
+            if np.linalg.norm(self.mid[:2] - spot) < 0.09 and self.mid[2] < 0.10:
+                seen[t] = None
+            elif self.held is not t:
+                seen[t] = t.xy + t.miss + self.rng.normal(0, 0.001, 2)
+        self.images.append((self.get_clock().now().nanoseconds * 1e-9, seen))
+
+    def publish(self):
+        now = self.get_clock().now()
+        s = now.nanoseconds * 1e-9
+        while self.images and s - self.images[0][0] >= self.delay_s:
+            taken, seen = self.images.popleft()
+            for t in self.things:
+                if t not in seen:
+                    t.gone_at = t.gone_at or taken
+                    if taken - t.gone_at >= 1.0:
+                        t.seen = None                                  # given up
+                else:
+                    t.gone_at = None
+                    if seen[t] is not None:
+                        t.seen, t.last, t.name = seen[t], taken, t.id
+        msg = Detection3DArray()
+        msg.header.frame_id, msg.header.stamp = "base_link", now.to_msg()
+        for t in self.things:
+            if t.seen is None or s - t.last > 30.0:
+                continue
+            d = Detection3D(id=t.name)
+            d.header.frame_id = "base_link"
+            d.header.stamp.sec, d.header.stamp.nanosec = int(t.last), int((t.last % 1) * 1e9)
+            score = SCORE[t.kind] * 0.5 ** (max(0.0, s - t.last - 0.5) / 8.0)
+            across = np.array([-math.sin(t.yaw), math.cos(t.yaw)])
+            for k in range(2 if t.kind == "sock" else 1):               # the second: 3 cm along the sock, turned
+                h = ObjectHypothesisWithPose()
+                h.hypothesis.class_id, h.hypothesis.score = t.kind, score * (1.0 - 0.4 * k)
+                xy, yaw = t.seen + 0.03 * k * across, t.yaw + math.radians(45) * k
+                p = h.pose.pose
+                p.position.x, p.position.y, p.position.z = float(xy[0]), float(xy[1]), 0.012 if t.kind == "sock" else 0.015
+                p.orientation.z, p.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+                d.results.append(h)
+            d.bbox.center = d.results[0].pose.pose
             d.bbox.size.x, d.bbox.size.y, d.bbox.size.z = (float(v) for v in t.size)
             msg.detections.append(d)
         self.pub.publish(msg)
