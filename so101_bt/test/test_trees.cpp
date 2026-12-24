@@ -1,6 +1,7 @@
 // Every tree in trees/ must load with the registered nodes (names and ports checked by the
 // factory), and Overview must choose cubes the way the trees expect. No action servers needed.
 #include "so101_bt/ros_nodes.hpp"
+#include "so101_bt/sort_nodes.hpp"
 
 #include <gtest/gtest.h>
 
@@ -25,6 +26,7 @@ TEST_F(Trees, AllTreesLoad)
     }
     BT::BehaviorTreeFactory factory;
     so101_bt::registerNodes(factory, node);
+    so101_bt::registerSortNodes(factory, node);
     EXPECT_NO_THROW(factory.createTreeFromFile(entry.path().string())) << entry.path();
     ++n;
   }
@@ -69,6 +71,61 @@ TEST(ClassicTree, KeepsTheHeldCubeAfterAnotherFailure)
   run_classic(false, picks, places);
   EXPECT_EQ(picks, 1);
   EXPECT_EQ(places, 2);
+}
+
+// The sorting tree with stand-in leaves that play a script: one entry per look / pick / place.
+struct SortScript
+{
+  std::vector<std::string> looks, picks, places;     // look: "next", "holding", "clear", "fail"; else "ok", "fail"
+  size_t n_look = 0, n_pick = 0, n_place = 0, n_report = 0;
+};
+
+static BT::NodeStatus run_sort(SortScript & s)
+{
+  BT::BehaviorTreeFactory factory;
+  auto status = [](bool ok) {return ok ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;};
+  factory.registerSimpleAction("CallTrigger", [&](BT::TreeNode & n) {
+      s.n_report += n.getInput<std::string>("service").value() == "/table_sort/report";
+      return BT::NodeStatus::SUCCESS;
+    }, {BT::InputPort<std::string>("service"), BT::OutputPort<std::string>("message")});
+  factory.registerSimpleAction("LookTable", [&](BT::TreeNode & n) {
+      const auto what = s.looks.at(s.n_look++);
+      n.setOutput("object_id", std::string("sock_1"));
+      n.setOutput("table_clear", what == "clear");
+      n.setOutput("holding", what == "holding");
+      return status(what != "fail");
+    }, {BT::OutputPort<std::string>("object_id"), BT::OutputPort<bool>("table_clear"), BT::OutputPort<bool>("holding"),
+        BT::InputPort<double>("timeout_s")});
+  factory.registerSimpleAction("PickObject", [&](BT::TreeNode &) {return status(s.picks.at(s.n_pick++) == "ok");},
+    {BT::InputPort<std::string>("object_id"), BT::OutputPort<std::string>("outcome"), BT::InputPort<double>("timeout_s")});
+  factory.registerSimpleAction("PlaceObject", [&](BT::TreeNode &) {return status(s.places.at(s.n_place++) == "ok");},
+    {BT::OutputPort<std::string>("outcome"), BT::InputPort<double>("timeout_s")});
+  return factory.createTreeFromFile(std::string(TREES_DIR) + "/sort_table.xml").tickWhileRunning();
+}
+
+TEST(SortTree, GoesOnAfterAMissAndEndsWhenClear)
+{
+  SortScript s{{"next", "next", "next", "clear"}, {"ok", "fail", "ok"}, {"ok", "ok"}};
+  EXPECT_EQ(run_sort(s), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(s.n_pick, 3u);
+  EXPECT_EQ(s.n_place, 2u);
+  EXPECT_EQ(s.n_report, 1u);
+}
+
+TEST(SortTree, PlacesAHeldObjectBeforeTheNextPick)
+{
+  SortScript s{{"next", "holding", "clear"}, {"ok"}, {"fail", "ok"}};
+  EXPECT_EQ(run_sort(s), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(s.n_pick, 1u);
+  EXPECT_EQ(s.n_place, 2u);
+}
+
+TEST(SortTree, FailsWhenLookingKeepsFailing)
+{
+  SortScript s{{"next", "fail", "fail", "fail"}, {"ok"}, {"ok"}};
+  EXPECT_EQ(run_sort(s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(s.n_look, 4u);
+  EXPECT_EQ(s.n_report, 0u);
 }
 
 TEST(Overview, PrefersRequestedCube)

@@ -7,6 +7,7 @@
 // Groot2 can attach to the running tree on -groot-port (0 turns it off); the .btlog file in
 // -log-dir replays the run in Groot2 afterwards.
 #include "so101_bt/ros_nodes.hpp"
+#include "so101_bt/sort_nodes.hpp"
 
 #include <behaviortree_cpp/loggers/bt_cout_logger.h>
 #include <behaviortree_cpp/loggers/bt_file_logger_v2.h>
@@ -116,6 +117,7 @@ int main(int argc, char ** argv)
 
   BT::BehaviorTreeFactory factory;
   so101_bt::registerNodes(factory, node);
+  so101_bt::registerSortNodes(factory, node);
   BT::Tree tree;
   try {
     tree = factory.createTreeFromFile(opt.tree);

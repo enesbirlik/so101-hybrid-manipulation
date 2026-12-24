@@ -16,6 +16,9 @@
   <depend>ament_index_cpp</depend>
   <depend>so101_manipulation_interfaces</depend>
 
+  <exec_depend>so101_manipulation</exec_depend>
+  <exec_depend>so101_moveit_config</exec_depend>
+
   <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
