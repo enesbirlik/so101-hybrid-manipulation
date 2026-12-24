@@ -96,7 +96,8 @@ class GripFeel:
     def reset(self):
         self.rows = []                # t, command, measured, load, current: valid closing samples
         self.bad = 0                  # samples without a usable angle
-        self.over = False             # the command went up again: the close is finished
+        self.over = False             # the command went up again and stayed there: the close is finished
+        self.low, self.up_since = math.inf, None
         self.base = None
         self.run = 0
 
@@ -108,12 +109,15 @@ class GripFeel:
             return
         if self.over or (self.rows and t_s <= self.rows[-1][0]):
             return
-        if self.rows and command_deg > min(r[1] for r in self.rows[-50:]) + 0.5:
-            if self.rows[0][1] - self.rows[-1][1] < 0.5:      # opening before the close: start over from here
-                self.rows, self.base, self.run = [], None, 0
+        if command_deg > self.low + 0.1:
+            # A new goal starts at the measured angle for one cycle (gripper_controller), so a short rise is skipped.
+            self.up_since = t_s if self.up_since is None else self.up_since
+            if self.rows[0][1] - self.low < 0.5:              # opening before the close: start over from here
+                self.reset()
             else:
-                self.over = True
+                self.over = t_s - self.up_since > 0.25
                 return
+        self.low, self.up_since = min(self.low, command_deg), None
         self.rows.append((float(t_s), float(command_deg), float(measured_deg),
                           math.nan if load_pct is None else float(load_pct),
                           math.nan if current_a is None else float(current_a)))
@@ -163,6 +167,7 @@ class GripFeel:
         # load and current, compared with free closing; a constant channel is no telemetry (mock hardware: 0)
         free = (cmd <= cmd[0] - p.baseline_skip_deg) & (np.arange(n) <= on)
         around = slice(max(0, end - 2), end + 4)
+        load = np.abs(load)               # + in closing on the real arm, - in the simulated servo
         has_load = np.isfinite(load).sum() > n / 2 and np.nanmax(load) - np.nanmin(load) > 0
         rise = _med(load[around]) - _med(load[free]) if has_load and free.any() else math.nan
         dt = np.diff(t)

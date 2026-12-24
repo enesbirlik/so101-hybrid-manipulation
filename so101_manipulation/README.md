@@ -191,6 +191,32 @@ A 30 mm paper cube was crushed by a position-controlled close far below its widt
 
 Mock hardware has no contact and no deadband: without `sim_contact_deg` a pick ends cleanly "not held" (jaws at the floor = empty); with it, the measured angle is replaced by max(actual, `sim_contact_deg`).
 
+## Feeling what was gripped (`feel.py`, `feel_close.py`)
+
+Empty jaws, a rigid 30 mm cube or a soft sock, told apart by the closing curve (command, measured angle, load, current). The signal is `measured − commanded` above its free-closing baseline. `follow` = jaw travel / command travel between the first touch and the firm grip: near 0 for a wall, near 1 for nothing.
+
+| Label | Curve |
+|---|---|
+| `empty` | no rise down to the end of the close (−7°, gap ~3.5 mm) |
+| `cube` | hard stop (`follow` ≤ 0.42) at 10.5–14.2°, or up to 22° across an edge with less confidence |
+| `sock` | gradual rise (`follow` ≥ 0.55) at any angle, a weak rise only at the end, or a hard stop too narrow for a cube |
+| `unsure` | anything between, something felt that is gone again, or data that cannot be trusted |
+
+- **A very thin sock can feel empty.** The camera has to decide there.
+- **A frozen reading looks like a wall:** a failed bus read repeats the last state while the command goes on. A rise that the load does not confirm is `unsure`.
+- **Measured** (4 real closes, 2026-11-22): free-closing lag 0.43 ± 0.09°, load slope 4.5 %/°, `follow` 0.65 for a *paper* cube, which therefore reads as soft. **Guessed until there are recordings:** everything about socks, the `follow` of a wooden cube (0.2–0.3 estimated), the firm-grip level (2.0° ≈ 11 % load). The confidence is a margin, not a probability.
+
+`FeelClose` does the close: torque limit lowered and read back, 6°/s in 2° stages, stopped at the firm grip, at 3.5° of lead, on lost telemetry or when another node changes the torque limit. The torque comes back only after the command is shown to be near the jaws again, also after an error or Ctrl-C; otherwise it stays low and says so. A goal restart puts the command at the measured angle for one cycle; `GripFeel` skips it.
+
+Collect and compare (real arm, `--go` moves the gripper; without it only the plan is printed):
+
+```bash
+so101_feel_collect --go      # asks what is between the jaws, closes 5 times, ~/so101_data/feel/<session>/close_NNN.npz
+so101_feel_train             # feature table, confusion tables, thresholds against a small softmax regression
+```
+
+The trained classifier is used by `so101_feel_collect` (`feel_train.load_model()`) only if it scores higher than the thresholds on objects it has not seen and is not wrong more often (at least 8 closes in 2 groups per label).
+
 ## Motion and safety
 
 - **Direct joint trajectories, not MoveIt, for every move.** MoveIt knows neither the table height nor the cubes, Pilz cannot plan the gripper, and the grasp needs constraints pick_ik does not express (gap midpoint, closing direction, roll limit). Straight joint-space moves timed from the largest joint change were reliable on this arm (2026-11-21), and direct goals make the contact stops (cancel → the controller holds) and the gripper preemption simple.
@@ -222,6 +248,8 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 - `test/test_refine_replay.py`: the real detector on the real rest-pose frames (`~/so101_data/cubes/20261122`, skipped without them), the far view, then a close-up moved by 0-15 mm, through the detector's filter and the adapter: the close-up follows the close view within 1 mm in < 0.5 s; the old adapter's fallback kept the far position for 5-9 mm.
 - `test/test_clutter.py`: the jaw meshes against a neighbour 4.7 cm away on each side, the closing direction that turns away from it, the smaller opening, the refusal message, the real K2/K4 positions from those frames (4.9 cm apart), the place check (placed cube, release opening).
 
+- `test/test_feel.py`: closing curves of synthetic objects (`feel_synth.py`, with the measured noise) and, where present, the real recordings; `test/fake_object.py` puts such an object between the simulated servos' jaws for `so101_feel_collect --go --yes`.
+
 `test/smoke_mock.py` starts its own FAKE cube publisher(s) (one per cube; `fake_cube_publisher`: `/cubes/detections` and `/cubes/tracked`, frames ignored (not published) while the arm moves, optional field-of-view cone, `fov_check` through the fisheye model, far-view bias) and node per scenario, and refuses to run on domain 0 or on real hardware.
 
 ## Files
@@ -235,6 +263,8 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/timing.py` | per-phase timer |
 | `so101_manipulation/push.py` | `so101_push`: slide a cube to a point without gripping it |
 | `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
+| `so101_manipulation/feel.py`, `feel_close.py` | what the jaws closed on, and the close that finds out (above) |
+| `so101_manipulation/feel_collect.py`, `feel_train.py` | `so101_feel_collect`, `so101_feel_train`: labelled closes, thresholds vs trained classifier |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |
 | `so101_manipulation/kinematics.py` | FK from the URDF + `so101_kinematics.yaml`, mesh hulls, table clearance (no ROS) |

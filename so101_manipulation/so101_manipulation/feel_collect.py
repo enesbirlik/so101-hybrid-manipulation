@@ -15,8 +15,8 @@ About 10 closes each on 2-3 cubes, 3 or more socks (thin and thick, folded and c
 for a first so101_feel_train. Empty closes are done in several rounds, or they cannot be cross-validated.
 
 Every close is one ~/so101_data/feel/<session>/close_NNN.npz: `samples` (t, command, measured, load, current; as
-GripFeel got them, 50 Hz), every /gripper_controller/controller_state (ref_*) and every /dynamic_joint_states
-message (dyn_*: position, velocity, load, current of all joints, 100 Hz) with their own stamps, and `meta` (JSON).
+GripFeel got them), every /gripper_controller/controller_state (ref_*) and every /dynamic_joint_states
+message (dyn_*: position, velocity, load, current of all joints) with their own stamps, and `meta` (JSON).
 MOVES THE GRIPPER with --go, at a low torque limit (feel_close.py). Ctrl-C opens nothing: the jaws stop pressing
 and the torque limit is restored."""
 
@@ -94,7 +94,7 @@ def main():
     ap.add_argument("--torque-limit", type=float, default=CloseParams.torque_limit, help="0.1 %% units, at most 300")
     ap.add_argument("--stays", action="store_true", help="the object stays put when the jaws open (a cube standing on the "
                     "table): do not ask before every close")
-    ap.add_argument("--yes", action="store_true", help="ask nothing at all (mock runs)")
+    ap.add_argument("--yes", action="store_true", help="ask nothing at all: mock hardware only")
     ap.add_argument("--out", default=FEEL_DIR)
     a = ap.parse_args()
     if not -9.0 <= a.floor_deg < a.open_deg <= 55.0 or not 1.0 <= a.speed_deg_s <= 12.0 or a.closes < 1:
@@ -144,6 +144,8 @@ def main():
         end = time.monotonic() + 3.0
         while time.monotonic() < end and ("mock" not in info or grip.latest() is None or time.monotonic() < end - 1.5):
             time.sleep(0.05)
+        if a.yes and not info.get("mock"):
+            raise FeelError("--yes is for mock hardware only")
         if info.get("state", "idle") != "idle" or info.get("held"):
             raise FeelError("the pick node is busy or holds something")
         print("MOCK hardware" if info.get("mock") else "REAL gripper", "| data:", session)

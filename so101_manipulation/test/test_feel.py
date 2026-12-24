@@ -128,6 +128,17 @@ def test_reopening_is_not_part_of_the_close():
     assert len(g.rows) == n and g.result().label == r.label == "cube"
 
 
+def test_a_goal_that_starts_at_the_measured_angle_is_skipped():
+    """every new gripper goal reports the measured angle as its command for a cycle or two"""
+    for force, label in ((None, "empty"), (wall(12.6), "cube"), (SOCKS["middle"], "sock")):
+        assert set(labels(force, mangle=lambda k, s: (s[0], s[2], *s[2:]) if k % 16 < 2 else s)) == {label}
+
+
+def test_the_sign_of_the_load_does_not_matter():
+    for force, label in ((wall(12.6), "cube"), (SOCKS["middle"], "sock")):
+        assert set(labels(force, mangle=lambda k, s: (*s[:3], -s[3], s[4]))) == {label}
+
+
 REAL = Path.home() / "so101_data" / "gripper"
 
 

@@ -31,7 +31,7 @@ class CloseParams:
     open_deg: float = 30.0           # start of the close and the release (~53 mm gap)
     speed_deg_s: float = 6.0         # as the pick node's close, used on the real arm
     open_speed_deg_s: float = 30.0
-    stage_deg: float = 1.0
+    stage_deg: float = 2.0
     settle_s: float = 0.4            # stand at the floor before judging
     torque_limit: float = 200.0      # 0.1 % units; 20 % held a paper and a wooden cube
     torque_restore: float = 1000.0   # clamped to the torque_limit parameter by the hardware
@@ -183,7 +183,7 @@ class FeelClose:
 
 class RosGripper:
     """The gripper through ros2_control. Samples pair the command and the angle of one controller cycle
-    (/gripper_controller/controller_state, 50 Hz) with the newest load and current (/dynamic_joint_states, 100 Hz).
+    (/gripper_controller/controller_state) with the newest load and current (/dynamic_joint_states, 100 Hz).
     `recorder` (feel_collect) gets every message of both."""
 
     JOINT = "gripper"
@@ -254,14 +254,14 @@ class RosGripper:
 
     def stage(self, start_deg, end_deg, secs, watch):
         """Command start -> end in `secs`; watch() -> reason stops it. The start is sent as well: the controller
-        begins a goal at the MEASURED angle, which is above the command and would drop the pressure each stage."""
+        begins a goal at the MEASURED angle, which is above the command; so that lasts one cycle only."""
         why = []
 
         def monitor(_):
             why[:] = [watch()]
             return bool(why[0])
 
-        r = self.motion.run("gripper", [[math.radians(start_deg)], [math.radians(end_deg)]], times=[0.02, 0.02 + secs],
+        r = self.motion.run("gripper", [[math.radians(start_deg)], [math.radians(end_deg)]], times=[0.005, 0.005 + secs],
                             monitor=monitor, settle=False, through=True)
         if r.error:
             raise FeelError(r.error)
