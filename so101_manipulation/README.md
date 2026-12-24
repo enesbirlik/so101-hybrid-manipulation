@@ -222,15 +222,20 @@ The trained classifier is used by `so101_feel_collect` (`feel_train.load_model()
 Node `table_sort`: takes what `/table_objects` lists one by one, feels it while closing, and puts cubes and socks into their zones. Misses are retried with another grasp, drops go back in the queue, and every object gets a bounded number of tries. The order of the steps is `so101_bt/trees/sort_table.xml`.
 
 ```bash
-export ROS_DOMAIN_ID=53
-ros2 launch so101_bt sort_table.launch.py run:=true            # simulated servos, FAKE table: a miss, a drop, a wrong class, one that never holds
-ros2 launch so101_bt sort_table.launch.py mock:=false          # REAL ARM, dry: every motion 4 cm higher, jaws stay open
+# simulated servos and a FAKE table (a miss, a drop, a wrong class, one that never holds): on a domain of its own
+ROS_DOMAIN_ID=53 ros2 launch so101_bt sort_table.launch.py run:=true
+# REAL ARM, on the default domain. Dry unless dry:=false is given: every motion 4 cm higher, jaws stay open
+ROS_DOMAIN_ID=0 ros2 launch so101_bt sort_table.launch.py mock:=false
+# on the domain of the run:
 so101_sort stop | state | summary [FILE] | list                # stop works in every phase; runs are in ~/so101_data/touch_sort/runs/*.jsonl
 ```
 
 - **Ways:** MoveIt plans to joint goals between places (Pilz PTP; when that would collide the shortest of a few RRTConnect plans); the last centimetres are the straight lines of `grasp.py`. MoveIt only plans: the trajectories run through `Motion`, so cancel and drop watch act on them.
+- **Which arm:** nothing moves when the arm on the ROS domain (`/robot_description`) is not the one the launch was started for, or while the pick node is busy. `/arm_owner` (latched) says while a run owns the arm; other nodes do not check it yet.
+- **Down:** 20 mm/s all the way with the contact watch of `touch.py`, which needs 18 mm to arm; so every descent starts at least 7.7 cm up. At the hover the camera must say that the object still lies there (when the hand hides it: it did a few seconds ago). No descent is commanded lower than `sock_press_mm` under the table, the servo correction included.
+- **Stops by itself:** states older than 0.3 s, the client of the goal gone for 1 s, the pick node starting to move.
 - **Socks:** jaws at 55°, down until the table is felt or the command is `sock_press_mm` under it, 1.5 mm up, then `FeelClose`.
-- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must be seen in new images, and "it left its place" needs an image taken after the hand was away.
+- **Seen or only listed:** `/table_objects` is about a second late and repeats hidden objects for 30 s. Only the images' own time counts: after a move an object must lie still in new images to be picked, a clear table needs a new image, and "it left its place" needs an image taken after the hand was away.
 - **Held:** at the floor of the close the averaged resting angle decides alone (empty jaws draw as much current there as a loose grip); above it angle or current. The torque limit stays low from the hover to the release.
 - **Camera against fingers:** the fingers decide from confidence `feel_trust` on; the log keeps both.
 - Parameters with their defaults: `PARAMS` in `sort_node.py`; `(TBM)` marks guesses that the real arm has to confirm.

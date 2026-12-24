@@ -19,14 +19,15 @@ from . import clutter as cl
 from . import soft_grasp as sg
 from .feel import FeelParams
 from .feel_close import CloseParams, FeelClose, FeelError, RosGripper
-from .grasp import GraspPlanner
+from .grasp import GraspPlanner, contact_watch
 from .kinematics import ARM, within_limits
-from .motion import MotionError
+from .motion import MotionError, clamp_arm
 from .moveit_client import PlanError
 from .sort_book import CUBE, SOCK, close_yaws, shifted, variants_left
 from .touch import ContactRise
 
 NAN = float("nan")
+WATCH_ARMS_S = 0.9         # ContactRise needs this long at a steady speed before it can tell a contact
 TIP_TO_LOWEST = 0.0068     # the open hand's lowest point is this far under the fixed jaw's tip frame, jaws vertical [m]
 
 
@@ -142,13 +143,48 @@ class Skills:
         self.hand.make_safe()
         self.motion.gripper_floor = self.floor_nominal
 
+    def raised(self, q, dz):
+        """The pose with the jaw tip `dz` [m] higher than at `q`: pan, roll and the hand's lean kept. None: out of reach."""
+        q = np.asarray(q, float)
+        tip, lean = self.m.tip(q), self.planner.lean_of(self.m.hand(q)[:3, :3], self.planner.pan_sign * q[0])
+
+        def miss(x):
+            qx = np.r_[q[0], x, q[4]]
+            return np.r_[(self.m.tip(qx) - tip - [0, 0, dz]) * 1000,
+                         (self.planner.lean_of(self.m.hand(qx)[:3, :3], self.planner.pan_sign * qx[0]) - lean) * 1000]
+        r = least_squares(miss, q[1:4])
+        up = np.r_[q[0], r.x, q[4]]
+        return None if np.linalg.norm(r.fun[:3]) > 3.0 or within_limits(up, self.motion.roll_limit) else up
+
+    def commands(self, points, bias, floor):
+        """Planned poses -> what the servos are told: plus `bias` (their static error), but by FK never with any point
+        of the hand under `floor` [m above the table]. The command decides how hard a hand that meets the table
+        without anybody noticing is pressed on it, so this holds for the command, not for the plan."""
+        grip, out = self.motion.grip(), []
+        for p in points:
+            q = clamp_arm(np.asarray(p, float) + (0.0 if bias is None else bias), self.motion.roll_limit)
+            for _ in range(3):
+                short = floor - self.m.lowest(q, grip)[1]
+                if short <= 1e-4:
+                    break
+                q = self.raised(q, short + 1e-4)
+                if q is None:
+                    raise SortFail("error", f"cannot keep the hand {floor * 1000:.0f} mm over the table here")
+            else:
+                raise SortFail("error", f"cannot keep the hand {floor * 1000:.0f} mm over the table here")
+            out.append(q)
+        return out
+
     def line(self, points, speed, bias=None):
-        """One move through `points` without stops, `speed` rad/s on the joint that moves furthest."""
-        q = np.asarray(self.motion.q_arm(), float) - (0.0 if bias is None else bias)
+        """One move through `points` without stops, `speed` rad/s on the joint that moves furthest. With `bias` (near
+        the table) never commanded under it."""
+        q = np.asarray(self.motion.q_arm(), float)
+        if bias is not None:
+            points = self.commands(points, bias, 0.0)
         d = [float(np.max(np.abs(np.asarray(b, float) - np.asarray(a, float)))) for a, b in zip([q] + points[:-1], points)]
         cum = np.cumsum(np.maximum(d, 1e-4))
         total = max(self.motion.min_move_s, cum[-1] / speed)
-        r = self.motion.run("arm", points, times=[float(total * c / cum[-1]) for c in cum], bias=bias, through=True)
+        r = self.motion.run("arm", points, times=[float(total * c / cum[-1]) for c in cum], through=True)
         if not r.ok:
             raise MotionError(f"arm move failed: {r.error}")
 
@@ -165,9 +201,11 @@ class Skills:
         return cl.near(out, xy)
 
     def hovers(self, grasp_h, top):
-        """Hover heights to try (fixed jaw tip above the table), highest first. Vertical reach ends ~9 cm up."""
-        want = max(self.p.hover_height, top + 0.03) + self.dry_rise()
-        return [h for h in np.arange(want, grasp_h + 0.0199, -0.005)] or [grasp_h + 0.02]
+        """Hover heights to try (fixed jaw tip above the table), highest first. Vertical reach ends ~9 cm up. None is
+        so low that the hand could reach something `watch_above_mm` tall before the contact watch is armed."""
+        lowest = max(grasp_h + 0.02, TIP_TO_LOWEST + self.p.watch_above_mm / 1000 + WATCH_ARMS_S * self.p.slow_speed + 0.002)
+        want = max(self.p.hover_height, top + 0.03, lowest)
+        return list(np.arange(want, lowest - 1e-6, -0.005))
 
     def dry_rise(self) -> float:
         return self.p.dry_height if self.p.dry else 0.0
@@ -232,6 +270,8 @@ class Skills:
                     plan.release_deg = plan.release_deg or held["open_deg"]
                     return plan, xy, free
                 why += more[:1]
+                if more and "position off" in more[0]:         # not a matter of the closing direction
+                    break
         raise SortFail("place_failed", f"no drop point in the {held['kind']} zone works: " + " | ".join(why[:3] or ["zone full"]))
 
     # --- up and away --------------------------------------------------------------------------------------
@@ -239,18 +279,10 @@ class Skills:
     def rise_poses(self, dz, step=0.005):
         """Poses straight up by `dz` from here, the hand's lean and roll kept (as so101_lift does). Shorter when the
         arm cannot go further."""
-        q = np.asarray(self.motion.q_arm(), float)
-        T = self.m.hand(q)
-        tip, lean = self.m.tip(q), self.planner.lean_of(T[:3, :3], self.planner.pan_sign * q[0])
-        out = []
-        for h in np.arange(step, dz + 1e-6, step):
-            def miss(x):
-                qx = np.r_[q[0], x, q[4]]
-                return np.r_[(self.m.tip(qx) - tip - [0, 0, h]) * 1000,
-                             (self.planner.lean_of(self.m.hand(qx)[:3, :3], self.planner.pan_sign * qx[0]) - lean) * 1000]
-            r = least_squares(miss, q[1:4])
-            q = np.r_[q[0], r.x, q[4]]
-            if np.linalg.norm(r.fun[:3]) > 3.0 or within_limits(q, self.motion.roll_limit):
+        q, out = self.motion.q_arm(), []
+        for _ in np.arange(step, dz + 1e-6, step):
+            q = self.raised(q, step)
+            if q is None:
                 break
             out.append(q)
         return out
@@ -314,49 +346,55 @@ class Skills:
 
     # --- down ------------------------------------------------------------------------------------------
 
-    def descend(self, plan) -> Descent:
-        """Down plan.descent in one move: brisk to `slow_zone` above the end, then at the speed the contact watch was
-        tuned for (touch.py, 20 mm/s). Contact stops the arm. The command never goes below the
-        plan's last pose, so a contact that is missed ends in a push of at most sock_press_mm."""
+    def contact_signal(self, plan):
+        """{joint: sign} of the tracking lags that rise together when the hand meets something on this way down.
+        Straight down: lift and elbow (touch.py). Leaning: the joint that feels it best (grasp.contact_watch)."""
+        if plan.line is None:
+            return {"shoulder_lift": 1.0, "elbow_flex": 1.0}
+        return dict([contact_watch(self.m, plan)])
+
+    def descend(self, plan, floor) -> Descent:
+        """Down plan.descent in one move at the speed the contact watch was tuned for (touch.py, 20 mm/s). Contact stops
+        the arm. The watch needs WATCH_ARMS_S of steady motion; hovers() starts high enough for that, and
+        until then only a lag of contact_wide_deg stops. No command goes with the hand under `floor` [m above the
+        table], the servos' correction included: a contact that is missed ends in a push of at most that."""
         p = self.p
-        self.bias = self.motion.trim_arm(plan.hover.q, 0.5, 1, 5.0)
-        pts, hs = [r.q for r in plan.descent], list(plan.heights)
-        times, t, prev, t_slow = [], 0.25, plan.hover_h, None
+        self.bias = self.motion.trim_arm(plan.hover.q, 0.5, 1, p.descent_bias_max_deg)
+        hs = list(plan.heights)
+        pts = self.commands([r.q for r in plan.descent], self.bias, floor)
+        times, t, prev, start = [], 0.25, plan.hover_h, 0.25
         for h in hs:
-            slow = prev <= hs[-1] + p.slow_zone + 1e-6
-            if slow and t_slow is None:
-                t_slow = t
-            t += max(abs(prev - h), 0.002) / (p.slow_speed if slow else p.descend_speed)
+            t += max(abs(prev - h), 0.002) / p.slow_speed
             times.append(t)
             prev = h
-        base = self.motion.mean_lag("shoulder_lift", 15)
-        watch, state = ContactRise(limit_deg=p.contact_rise_deg), {"wide": 0.0}
+        signal = self.contact_signal(plan)
+        base = {j: self.motion.mean_lag(j, 15) for j in signal}
+        watch = ContactRise(limit_deg=p.contact_rise_deg)
         t0 = time.monotonic()
 
         def monitor(samples):
             for s in samples:
-                lift, elbow = (math.degrees(s.ref[j] - s.fb[j]) for j in ("shoulder_lift", "elbow_flex"))
-                state["wide"] = max(state["wide"], lift - base)
-                if lift - base > p.contact_wide_deg:
+                lag = {j: k * math.degrees(s.ref[j] - s.fb[j]) for j, k in signal.items()}
+                if any(v - signal[j] * base[j] > p.contact_wide_deg for j, v in lag.items()):
                     return True
-                if t_slow is not None and s.t - t0 >= t_slow and watch.update(s.t - t0 - t_slow, lift, elbow):
+                if s.t - t0 >= start and watch.update(s.t - t0 - start, sum(lag.values()), 0.0):
                     return True
             return False
-        r = self.motion.run("arm", pts, times=times, monitor=monitor, bias=self.bias, through=True, settle=False)
+        r = self.motion.run("arm", pts, times=times, monitor=monitor, through=True, settle=False)
         if not r.ok and not r.stopped:
             raise MotionError(f"descent failed: {r.error}")
         tip = self.m.tip(self.motion.q_arm())[2] - self.m.table_z
         i = int(np.argmin([abs(h - tip) for h in hs]))
         return Descent(i, r.stopped, self.height() * 1000, max(watch.rise, 0.0))
 
-    def ease(self, plan, d: Descent):
-        """After the table was felt: 1.5 mm up from there, so the closing jaws do not scrape along it (the moving
-        jaw swings 0.6 mm lower than the fixed one on its way)."""
+    def ease(self, plan, up=0.0):
+        """After a descent, contact or not: command the height the hand really has (plus `up`), so nothing keeps
+        pressing down through a contact that was missed, and never under the table."""
         hs = np.array([plan.hover_h] + list(plan.heights))
         Q = np.array([plan.hover.q] + [r.q for r in plan.descent])
-        h = float(self.m.tip(self.motion.q_arm())[2] - self.m.table_z) + 0.0015
+        h = float(self.m.tip(self.motion.q_arm())[2] - self.m.table_z) + up
         q = [float(np.interp(-h, -hs, Q[:, k])) for k in range(len(ARM))]
-        r = self.motion.run("arm", [q], times=[0.4], bias=self.bias, settle=False)
+        r = self.motion.run("arm", self.commands([q], self.bias, 0.0), times=[0.4], settle=False)
         if not r.ok:
             raise MotionError(r.error)
 

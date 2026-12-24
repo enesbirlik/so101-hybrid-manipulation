@@ -8,16 +8,20 @@
   ~/stop    std_srvs/Trigger   stop the arm now, at any phase, and refuse goals until the next ~/start
   ~/report  std_srvs/Trigger   end the run and answer with its summary
   ~/state   std_msgs/String    (transient local) JSON: run, action, phase, what is held
+  /arm_owner  std_msgs/String  (transient local) JSON {"owner": "table_sort"} from ~/start until the run ends, else
+                               {"owner": ""}: others that move the arm can look here first
 
 so101_bt's sort_table.xml calls them in turn. Every attempt becomes one line in ~/so101_data/touch_sort/runs/*.jsonl
 (sort_log.py; `so101_sort summary` prints it), the closing curves go next to it (*_curves.jsonl).
 
-`dry:=true` goes through every motion `dry_height` above its real height and never closes the jaws."""
+`dry` (the default) goes through every motion `dry_height` above its real height and never closes the jaws. Nothing
+moves when `expect_mock` does not match the robot that is really there (/robot_description)."""
 
 from __future__ import annotations
 
 import json
 import math
+import re
 import signal
 import threading
 import time
@@ -50,18 +54,19 @@ from .timing import PhaseTimer
 
 # name: (default, description). (TBM) = a guess, to be measured on the real arm.
 PARAMS = {
-    "dry": (False, "go through every motion dry_height above its real height, jaws never close"),
+    "dry": (True, "go through every motion dry_height above its real height, jaws never close"),
+    "expect_mock": (False, "whoever starts this node says which arm it is for; nothing moves when the other one is there"),
     "dry_height": (0.04, "dry: how much higher [m]"),
     "objects_topic": ("/table_objects", "vision_msgs/Detection3DArray, base_link"),
     "runs_dir": (sort_log.RUNS_DIR, "where the JSONL logs go"),
     # zones, base_link [cm]
     "cube_zone_cm": ([17.0, -14.0], "centre of the cubes' zone"),
-    "sock_zone_cm": ([10.0, 25.0], "centre of the socks' zone"),
+    "sock_zone_cm": ([9.0, 21.5], "centre of the socks' zone"),
     "cube_zone_radius_cm": (7.0, "cubes are put down within this of the centre"),
     "sock_zone_radius_cm": (6.0, "socks are put down within this of the centre"),
     "cube_spacing_cm": (6.5, "cubes in the zone at least this far apart, centre to centre (the jaws need the room)"),
     "sock_spacing_cm": (6.0, "socks likewise; when the zone is full they are piled (TBM)"),
-    "place_points": (8, "drop points tried before a place gives up"),
+    "place_points": (14, "drop points tried before a place gives up"),
     # how often
     "max_attempts": (3, "picks per object before it is given up"),
     "max_drops": (2, "an object that fell out more often than this is given up"),
@@ -72,13 +77,17 @@ PARAMS = {
     "look_settle_s": (0.3, "images taken earlier than this after the arm stopped do not count"),
     "look_wait_s": (6.0, "look at most this long; it ends as soon as every listed object was seen in new images"),
     "look_min_images": (2, "images an object must be seen in"),
-    "camera_delay_s": (1.5, "longest time from an image to its /table_objects message (~1 s seen under load) (TBM)"),
+    "max_unsettled": (2, "an object that does not lie still in this many looks in a row is given up"),
+    "hover_check_s": (4.0, "at the hover: wait at most this long for the camera's word that the object is still there"),
+    "sight_age_s": (15.0, "with the hand hiding it: the last sighting must not be older (TBM; look -> hover takes 5-10 s)"),
+    "moved_cube_mm": (12.0, "at the hover: a cube further than this from where it was seen has moved"),
+    "moved_sock_mm": (30.0, "the same for the grasp point of a sock"),
     "min_score": (0.2, "detections below this score are ignored (real tag cubes come with 0.36-0.44)"),
     "object_offset_mm": ([0.0, 0.0], "added to every detected x, y: corrects a camera that turned since its calibration (TBM)"),
     "confirm_s": (2.5, "over the zone: wait at most this long for the camera to say the object left its place"),
     "feel_trust": (0.55, "the fingers overrule the camera from this confidence on (a thin sock reads 0.60, empty 0.75-0.85)"),
     # grasp
-    "hover_height": (0.07, "fixed jaw tip above the table before the descent [m]"),
+    "hover_height": (0.09, "fixed jaw tip above the table before the descent, lower where the arm does not reach that [m]"),
     "cube_open_deg": (30.0, "jaw opening for a cube (~53 mm)"),
     "sock_open_deg": (55.0, "jaw opening for a sock (~87 mm; fabric of 63-75 mm seen), also to let go of it (TBM)"),
     "min_open_deg": (24.5, "smallest opening tried when a neighbour is in the way"),
@@ -93,9 +102,9 @@ PARAMS = {
     "max_tilt_deg": (30.0, "largest lean"),
     "roll_limit_deg": (90.0, "|wrist_roll| never beyond this (camera cable)"),
     # contact on the way down
-    "slow_zone": (0.035, "the last part of the descent runs at slow_speed with the contact watch on [m]"),
-    "descend_speed": (0.06, "tip speed above it [m/s]"),
-    "slow_speed": (0.02, "tip speed in it [m/s] (the watch was tuned at this speed)"),
+    "watch_above_mm": (50.0, "the contact watch is armed before the hand is this low: the tallest thing it may meet"),
+    "slow_speed": (0.02, "tip speed of the descent [m/s] (the watch was tuned at this speed)"),
+    "descent_bias_max_deg": (2.0, "largest correction of a joint's static error on the way down (1-2 deg measured)"),
     "contact_rise_deg": (0.65, "lift + elbow lag rise that is a contact (so101_touch, real arm, jaws closed)"),
     "contact_wide_deg": (4.5, "shoulder_lift lag over its value at the hover that always stops the descent"),
     "cube_contact_ok_mm": (5.0, "a contact this close to the end of a cube descent is the table: grip anyway"),
@@ -111,6 +120,8 @@ PARAMS = {
     "held_current_ma": (12.0, "above the closing floor: gripper current that means something is squeezed (cube 46-67 mA, empty 6; at the "
                               "floor the angle alone decides); the simulated "
                               "servo invents 35 mA for empty jaws, so the mock launch raises it"),
+    "stale_s": (0.3, "joint or controller states older than this stop the arm"),
+    "client_lost_s": (1.0, "a goal whose client has gone for this long is canceled"),
     "drop_confirm_s": (0.25, "empty jaws for this long = dropped"),
     # moving
     "velocity_scale": (0.3, "MoveIt transfers: fraction of the 3 rad/s limit (slow moves shake: stay above 0.1)"),
@@ -133,13 +144,13 @@ class SortNode(Node):
         if p.dry and p.dry_height < 0.03:
             raise ValueError("dry_height below 3 cm would brush the objects")
         self.cg = ReentrantCallbackGroup()
-        self.is_mock = None
+        self.is_mock, self.descriptions = None, set()
         self.model = ArmModel()
-        self.motion = Motion(self, self.cg, roll_limit=math.radians(p.roll_limit_deg))
+        self.motion = Motion(self, self.cg, roll_limit=math.radians(p.roll_limit_deg), stale_s=p.stale_s)
         self.moveit = MoveItClient(self, self.motion, self.cg, p.velocity_scale, p.acceleration_scale, p.ompl_plans)
         self.arm = Skills(self, p, self.model, self.motion, self.moveit, self.cg)
         self.motion.gripper_floor = self.arm.floor_nominal
-        self.table = sb.ObjectTable(p.min_score, p.camera_delay_s, int(p.look_min_images))
+        self.table = sb.ObjectTable(p.min_score, int(p.look_min_images))
         self.to_monotonic = time.monotonic() - self.get_clock().now().nanoseconds * 1e-9
         self.lock = threading.Lock()
         self.new_book()
@@ -151,14 +162,17 @@ class SortNode(Node):
         self.drop_reason = ""
         self.drop_watch = sg.DropWatch(p.drop_confirm_s)
         self.other_node = {}
+        self.owned = None
         self.motion.abort_check = lambda: self.drop_reason
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.state_pub = self.create_publisher(String, "~/state", latched)
+        self.owner_pub = self.create_publisher(String, "/arm_owner", latched)
         self.create_subscription(String, "/robot_description", self.on_description, latched, callback_group=self.cg)
         self.create_subscription(String, "/cube_pick_place/state", lambda m: self.other_node.update(json.loads(m.data)),
                                  latched, callback_group=self.cg)
         self.create_subscription(Detection3DArray, p.objects_topic, self.on_objects, 10, callback_group=self.cg)
         self.create_timer(0.05, self.watch_grip, callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_timer(0.2, self.watch_others, callback_group=MutuallyExclusiveCallbackGroup())
         for name, cb in (("start", self.on_start), ("stop", self.on_stop), ("report", self.on_report)):
             self.create_service(Trigger, f"~/{name}", cb, callback_group=self.cg)
         self.servers = [ActionServer(self, kind, f"~/{name}", execute_callback=run, goal_callback=self.on_goal,
@@ -179,11 +193,48 @@ class SortNode(Node):
             return sb.Zone(kind, np.array(get("zone_cm"), float) / 100, get("zone_radius_cm") / 100, get("spacing_cm") / 100, pile)
         self.book = sb.SortBook([zone(sb.CUBE, False), zone(sb.SOCK, True)], int(p.max_attempts), int(p.max_drops))
         self.world = {}                  # id -> Seen, from the last look, corrected for what was moved since
+        self.pickable = set()            # ids of those that lay still in the last look
         self.picks = self.place_failures = 0
         self.to_check = None             # last thing put down: does the camera see it there?
 
     def on_description(self, m):
-        self.is_mock = "mock_components/GenericSystem" in m.data or "SO101SimServo" in m.data
+        plugins = set(re.findall(r"<plugin>\s*([^<\s]+)\s*</plugin>", m.data))
+        if plugins:                          # a description only for viewing has none: says nothing about the arm
+            self.is_mock = plugins <= {"mock_components/GenericSystem", "so101_hardware/SO101SimServo"}
+            self.descriptions.add(self.is_mock)
+
+    def wrong_arm(self) -> str:
+        """Why this is not the arm the node was started for, or ''."""
+        if not self.descriptions:
+            return "no /robot_description with a hardware plugin yet"
+        if len(self.descriptions) > 1:
+            return "both a real and a simulated arm have announced themselves on this ROS domain"
+        if self.is_mock != bool(self.p.expect_mock):
+            there, meant = ("simulated" if m else "REAL" for m in (self.is_mock, self.p.expect_mock))
+            return f"the arm on this ROS domain is {there}, but this node was started for the {meant} one (mock:=, expect_mock)"
+        return ""
+
+    def other_busy(self) -> str:
+        """Why another node may be moving the arm, or ''."""
+        topic = "/cube_pick_place/state"
+        if not self.count_publishers(topic):
+            return ""
+        if not self.other_node:
+            return "the pick node (cube_pick_place) is running, but its state is not known yet"
+        if self.other_node.get("state") == "busy" or self.other_node.get("held"):
+            return "the pick node (cube_pick_place) is busy or holds a cube"
+        return ""
+
+    def watch_others(self):
+        """During a goal: has its client gone, or did the pick node start to move? Then the goal is canceled."""
+        goal = self.goal
+        if goal is None:
+            return
+        if self.count_subscribers(f"{self.get_fully_qualified_name()}/{goal.name}/_action/feedback"):
+            goal.client_t = time.monotonic()
+        elif goal.client_t is not None and time.monotonic() - goal.client_t > self.p.client_lost_s:
+            goal.give_up = goal.give_up or "its client has gone"
+        goal.give_up = goal.give_up or self.other_busy()
 
     def on_objects(self, m):
         if m.header.frame_id not in ("", "base_link"):
@@ -207,9 +258,13 @@ class SortNode(Node):
                 second = (at[:2], turn)
             seen.append(sb.Seen(d.id, h.class_id, xyz, yaw, np.array([s.x, s.y, s.z]), float(h.score), min(taken, now), second))
         with self.lock:
-            self.table.update(now, seen)
+            self.table.update(now, m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 + self.to_monotonic, seen)
 
     def publish_state(self):
+        owned = not self.stopped or self.goal is not None or bool(self.held and not self.held.get("dry"))
+        if owned != self.owned:
+            self.owned = owned
+            self.owner_pub.publish(String(data=json.dumps({"owner": "table_sort" if owned else ""})))
         self.state_pub.publish(String(data=json.dumps({
             "state": "busy" if self.goal else "stopped" if self.stopped else "idle", "phase": self.phase, "dry": bool(self.p.dry),
             "held": self.held and {"id": self.held["id"], "kind": self.held["kind"]}, "log": self.log and self.log.path})))
@@ -236,8 +291,9 @@ class SortNode(Node):
     # --- goals -----------------------------------------------------------------------------------------
 
     def on_goal(self, _):
-        if self.stopped or self.busy.locked():
-            self.get_logger().warn("goal refused: " + ("stopped, call ~/start first" if self.stopped else "busy"))
+        why = "stopped, call ~/start first" if self.stopped else "busy" if self.busy.locked() else self.wrong_arm() or self.other_busy()
+        if why:
+            self.get_logger().warn(f"goal refused: {why}")
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
@@ -263,9 +319,10 @@ class SortNode(Node):
             res.message = "busy"
             gh.abort()
             return res, "error"
-        self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback)
+        name = {LookTable: "look", PickObject: "pick", PlaceObject: "place"}[kind]
+        goal = self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback, name=name, client_t=None, give_up="")
         self.timer, self.phase, outcome = PhaseTimer(), "", ""
-        self.motion.cancel_check = lambda: self.stopped or gh.is_cancel_requested
+        self.motion.cancel_check = lambda: self.stopped or gh.is_cancel_requested or bool(goal.give_up)
         try:
             self.enter("setup")
             if not self.motion.ready(5.0):
@@ -275,7 +332,8 @@ class SortNode(Node):
             body(res)
             res.success, outcome = True, "ok"
         except Canceled:
-            outcome, res.message = "canceled", f"stopped during {self.phase}: the arm holds where it is, gripper unchanged"
+            outcome, res.message = "canceled", (f"stopped during {self.phase}: the arm holds where it is, gripper unchanged"
+                                                + (f" ({goal.give_up})" if goal.give_up else ""))
         except SortFail as e:
             outcome, res.message = e.outcome, str(e)
         except MotionError as e:
@@ -283,7 +341,8 @@ class SortNode(Node):
         except Exception as e:  # noqa: BLE001  (never leave a move running behind a dead goal)
             outcome, res.message = "error", f"{type(e).__name__}: {e}"
             self.get_logger().error(res.message)
-            self.motion.stop_all()
+        if outcome not in ("ok", "canceled"):
+            self.motion.stop_all()            # e.g. the jaws still opening when the approach failed
         return res, outcome
 
     def finish(self, gh, res, outcome):
@@ -293,7 +352,7 @@ class SortNode(Node):
         if outcome == "canceled" and gh.is_cancel_requested:
             gh.canceled()
         elif outcome == "canceled":
-            gh.abort()                   # by ~/stop
+            gh.abort()                   # by ~/stop, or the client has gone
         else:
             gh.succeed()                 # the goal ran to its end; res.success says how
         self.motion.cancel_check = lambda: False
@@ -308,15 +367,12 @@ class SortNode(Node):
     # --- services ---------------------------------------------------------------------------------------
 
     def on_start(self, _, resp):
-        other = self.other_node
         if self.busy.locked():
             resp.message = "busy"
-        elif other.get("state") == "busy" or other.get("held"):
-            resp.message = "the pick node (cube_pick_place) is busy or holds a cube"
-        elif not self.motion.ready(3.0):
-            resp.message = "no /joint_states or controllers"
-        elif self.is_mock is None:
-            resp.message = "no /robot_description yet"
+        elif not self.motion.ready(3.0) or self.motion.stale():
+            resp.message = f"no /joint_states or controllers {self.motion.stale()}"
+        elif self.wrong_arm() or self.other_busy():
+            resp.message = self.wrong_arm() or self.other_busy()
         elif self.p.dry is False and not math.isfinite(self.arm.grip.age()):
             resp.message = "no gripper telemetry (/gripper_controller/controller_state)"
         else:
@@ -331,7 +387,8 @@ class SortNode(Node):
         return resp
 
     def on_stop(self, _, resp):
-        self.stopped = True                                   # every wait and move checks this within 10 ms
+        self.stopped = True                                   # every wait and move checks this within 10 ms ...
+        self.motion.stop_all()                                # ... but the arm stops also if that thread hangs
         end = time.monotonic() + 5.0
         while self.busy.locked() and time.monotonic() < end:
             time.sleep(0.02)
@@ -418,11 +475,23 @@ class SortNode(Node):
         if clock < since:
             raise SortFail("error", f"nothing new on {p.objects_topic} in {p.look_wait_s:.0f} s: is the camera side running?")
         snap = {**seen, **unsettled}
-        self.world = {**hidden, **snap}                       # hidden ones stay in the way, but are not picked
+        self.world, self.pickable = {**hidden, **snap}, set(seen)      # the others stay in the way, but are not picked
+        for o in seen.values():
+            if self.book.find(o) is not None:
+                self.book.find(o).unsettled = 0
+        moving = self.book.split(unsettled)[0]
+        for o in moving:
+            h = self.book.history(o)
+            h.unsettled += 1
+            if h.unsettled >= p.max_unsettled:
+                h.skipped = "does not lie still"
         self.check_placed(snap)
         todo, done, skipped = self.book.split(snap)
-        nxt = self.book.next(snap) if self.picks < p.max_picks else None
+        nxt = self.book.next(seen) if self.picks < p.max_picks else None
         unseen = [o.id for o in self.book.split(hidden)[0]]
+        moving = [o.id for o in moving if not self.book.history(o).skipped]
+        if nxt is None and held is None and moving:
+            raise SortFail("error", f"{', '.join(moving)} did not lie still: look again")
         if nxt is None and held is None and (unseen or (not snap and self.book.placed)):
             raise SortFail("error", (f"{', '.join(unseen)} listed, but in no new image" if unseen else
                                      "not even what was put down is seen") + ": camera blocked or stopped?")
@@ -472,6 +541,8 @@ class SortNode(Node):
         obj = self.world.get(obj_id)
         if obj is None:
             raise SortFail("error", f"{obj_id} was not seen in the last look")
+        if obj_id not in self.pickable:
+            raise SortFail("error", f"{obj_id} was hidden or moving in the last look: look again")
         hist, kind = book.history(obj), book.kind_of(obj)
         hist.attempts += 1
         self.picks += 1
@@ -493,15 +564,23 @@ class SortNode(Node):
         self.enter("approach")
         # open on the way; planned with the jaws already open, which is the wider hand
         dur = max(0.3, abs(math.degrees(self.motion.grip()) - plan.open_deg) / p.open_speed_deg_s)
+        self.motion.need_fresh()
         opening = self.motion.send_async("gripper", [[math.radians(plan.open_deg)]], [dur])
         path = arm.transfer(plan.hover.q, self.boxes(), near=obj.xy, grip_deg=plan.open_deg)
         if not self.motion.wait_result(opening, 5.0):
             raise SortFail("error", "the gripper did not open")
         rec["planner"] = path.planner
+        self.enter("check")
+        ok, why = self.still_there(obj, time.monotonic())
+        rec["at_hover"] = why
+        if not ok:
+            hist.used.remove(variant)                          # it was not tried
+            raise SortFail("moved", f"not going down to {obj.id}: {why}")
+        self.enter("check", why)
         if not p.dry:
             self.enter("approach", arm.prepare_grip())
         self.enter("descend")
-        d = arm.descend(plan)
+        d = arm.descend(plan, self.floor(kind == sb.SOCK))
         rec["descent"] = {"contact": d.contact, "low_mm": d.low_mm, "rise_deg": d.rise_deg}
         self.enter("descend", f"{'contact' if d.contact else 'no contact'}, lowest point {d.low_mm:.1f} mm over the table")
         limit = p.sock_contact_max_mm if kind == sb.SOCK else (plan.grasp_h - TIP_TO_LOWEST) * 1000 + p.cube_contact_ok_mm
@@ -517,8 +596,8 @@ class SortNode(Node):
                          "grasp_h": p.cube_grasp_height, "rec": {**rec, "label": kind}}
             res.label, res.message = kind, f"dry: went to {obj.id} and back up"
             return
-        if d.contact:
-            arm.ease(plan, d)
+        # with contact 1.5 mm up: the moving jaw swings 0.6 mm lower than the fixed one while it closes
+        arm.ease(plan, 0.0015 if d.contact else 0.0)
         self.enter("grasp")
         g = arm.close()
         f = g.feel
@@ -552,6 +631,24 @@ class SortNode(Node):
         book.forget_place(obj.id)
         res.message = f"holding {obj.id} as a {v.kind}: {v.why}; after the lift {why}"
         self.enter("lift", res.message)
+
+    def floor(self, press=False) -> float:
+        """The lowest a descent may be COMMANDED, lowest point of the hand over the table [m]."""
+        if self.p.dry:
+            return self.p.dry_height - 0.01
+        return -self.p.sock_press_mm / 1000 if press else -min(3.0, self.p.sock_press_mm) / 1000
+
+    def still_there(self, obj, since):
+        """(yes?, why) at the hover, before going down: does the object lie where the grasp was planned for?"""
+        p, why = self.p, ""
+        moved_m = (p.moved_sock_mm if obj.kind == sb.SOCK else p.moved_cube_mm) / 1000
+        while time.monotonic() < since + p.hover_check_s:
+            with self.lock:
+                ok, why = self.table.still_at(obj.id, obj.xy, since, time.monotonic(), p.sight_age_s, moved_m)
+            if ok is not None:
+                return ok, why
+            self.arm.pause(0.05)
+        return False, why
 
     def save_curve(self, obj_id, label, curve):
         path = self.log.path.replace(".jsonl", "_curves.jsonl")
@@ -629,13 +726,14 @@ class SortNode(Node):
         if self.drop_reason:
             raise MotionError(self.drop_reason)
         self.enter("descend")
-        d = arm.descend(plan)
+        d = arm.descend(plan, self.floor())
         self.enter("release")
         if self.drop_reason:
             raise MotionError(self.drop_reason)
         if held.get("dry"):
             arm.back_up(plan, d.index)
         else:
+            arm.ease(plan)
             arm.release(plan, d.index, plan.release_deg, p.release_back_mm if held["kind"] == sb.CUBE else 0.0)
         self.held = None
         res.placed_position = Point(x=float(xy[0]), y=float(xy[1]), z=float(self.model.table_z + held["size"][2] / 2))
