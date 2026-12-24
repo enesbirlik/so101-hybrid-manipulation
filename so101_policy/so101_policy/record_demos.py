@@ -36,7 +36,8 @@ import time
 
 import numpy as np
 
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+from so101_policy.recording import JOINTS, FrameRecorder
+
 CAMERA_TOPICS = {"wrist": "/wrist_camera/image_raw"}
 RAW_ROOT = os.path.expanduser("~/so101_data/demos/raw")
 FAST_LOG = os.path.join(os.path.expanduser(os.environ.get("SO101_FAST_PICK_DIR", "~/so101_data/fast_pick")), "log.jsonl")
@@ -119,7 +120,6 @@ def main():
         name, _, topic = c.partition("=")
         cams[name] = topic or CAMERA_TOPICS[name]
 
-    import cv2
     import rclpy
     from control_msgs.msg import JointTrajectoryControllerState
     from rclpy.executors import MultiThreadedExecutor
@@ -180,56 +180,9 @@ def main():
         a_ = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)
         return a_[:, :, ::-1] if m.encoding == "rgb8" else a_
 
-    class Recorder:
-        def __init__(self, ep_dir):
-            self.ep_dir, self.on, self.rows = ep_dir, False, []
-            for name in cams:
-                os.makedirs(os.path.join(ep_dir, "images", name), exist_ok=True)
-            self.th = None
-
-        def start(self):
-            self.on = True
-            self.t0 = time.time()
-            self.th = threading.Thread(target=self.loop, daemon=True)
-            self.th.start()
-
-        def stop(self):
-            self.on = False
-            if self.th:
-                self.th.join()
-
-        def loop(self):
-            k, period = 0, 1.0 / a.fps
-            nxt = time.time()
-            while self.on:
-                with lock:
-                    st = [latest["state"].get(j, math.nan) for j in JOINTS]
-                    rf = [latest["ref"].get(j, latest["state"].get(j, math.nan)) for j in JOINTS]
-                    imgs = dict(latest["img"])
-                now = time.time()
-                ages = []
-                for name in cams:
-                    if name not in imgs:
-                        ages.append(math.inf)
-                        continue
-                    m, t_rx = imgs[name]
-                    cv2.imwrite(os.path.join(self.ep_dir, "images", name, f"{k:05d}.jpg"), to_bgr(m),
-                                [cv2.IMWRITE_JPEG_QUALITY, 90])
-                    ages.append(now - t_rx)
-                self.rows.append((now - self.t0, st, rf, ages))
-                k += 1
-                nxt += period
-                time.sleep(max(0.0, nxt - time.time()))
-
-        def save(self):
-            if not self.rows:
-                return 0
-            np.savez_compressed(os.path.join(self.ep_dir, "frames.npz"),
-                                t=np.array([r[0] for r in self.rows]),
-                                state=np.array([r[1] for r in self.rows], dtype=np.float32),
-                                action=np.array([r[2] for r in self.rows], dtype=np.float32),
-                                image_age=np.array([r[3] for r in self.rows], dtype=np.float32))
-            return len(self.rows)
+    def sample():
+        with lock:
+            return dict(latest["state"]), dict(latest["ref"]), {k: (to_bgr(m), t) for k, (m, t) in latest["img"].items()}
 
     session = a.session or time.strftime("%Y%m%d_%H%M%S")
     sess_dir = os.path.join(RAW_ROOT, session)
@@ -307,7 +260,7 @@ def main():
                     raise SystemExit(f"{a.before_episode} did not answer")
                 time.sleep(0.3)      # a frame of the new scene reaches the camera topics
             ep_dir = os.path.join(sess_dir, f"ep_{ep:04d}")
-            rec = Recorder(ep_dir)
+            rec = FrameRecorder(ep_dir, cams, a.fps, sample)
             cmd = [fast, cube, str(target[0]), str(target[1]), "--scale", str(a.scale)] + a.fast_args.split()
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             lines = []
