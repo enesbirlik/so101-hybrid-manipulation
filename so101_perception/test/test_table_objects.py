@@ -191,6 +191,13 @@ def test_thing_moved_by_nobody_known_is_an_intruder_but_not_by_the_robot_or_its_
     assert moving(scene(0.0, shadow_y=-0.15), scene(0.0, shadow_y=-0.22)) == ""
 
 
+def test_sleeve_across_the_table_up_to_the_robots_foot():
+    """Cut twice, by the image border and by the masked foot: each cut counts."""
+    img = Scene(24).room().person((0.28, -0.55), (0.15, 0.05), sleeve=8.0, bare=0, z=0.075).render()
+    assert detector().detect(img).socks == []
+    assert IntruderWatch(calibration()).update(img, 0.0)
+
+
 def test_phone_is_not_a_sock():
     s = Scene(23)
     m = np.zeros(s.grid.shape, np.uint8)

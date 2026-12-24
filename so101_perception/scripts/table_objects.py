@@ -491,8 +491,7 @@ class TableObjectDetector:
             return "skin"
         if np.any(on & (self.edge < p.edge_band)):
             return "edge"
-        contact, closing = self._at_the_border(blob)
-        if contact > p.border_contact and closing < p.border_closing:
+        if any(length > p.border_contact and closing < p.border_closing for length, closing in self._cuts(blob)):
             return "border"
         ys, xs = np.nonzero(on)
         (_, (a, b), _) = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
@@ -503,10 +502,11 @@ class TableObjectDetector:
             return "rectangle"
         return ""
 
-    def _at_the_border(self, blob, lo=0.008, hi=0.045):
-        """Where the camera's view cuts a blob: length of the cut (m), and how fast the blob's two sides approach
-        each other towards it, measured lo .. hi m along them. Independent of the angle it is cut at."""
-        step, best = self.grid.step, (0.0, 0.0)
+    def _cuts(self, blob, lo=0.008, hi=0.045):
+        """Where the view, or the masked foot of the robot, cuts a blob -> [(length of the cut in m, how fast the
+        blob's two sides approach each other towards it)], measured lo .. hi m along the sides. The angle it is
+        cut at does not matter."""
+        step, cuts = self.grid.step, []
         for c in cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
             c = c[:, 0]
             cut = self.border[c[:, 1], c[:, 0]] <= step
@@ -517,9 +517,6 @@ class TableObjectDetector:
             i = np.flatnonzero(cut)
             for run in np.split(i, np.flatnonzero(np.diff(i) > 0.02 / step) + 1):
                 a, b = c[run[0]], c[run[-1]]
-                length = float(np.linalg.norm(b - a)) * step
-                if length <= best[0]:
-                    continue
                 out = []
                 for end, way in ((run[0], -1), (run[-1], 1)):
                     P = c[(end + way * np.arange(int(lo / step), int(hi / step))) % len(c)]
@@ -527,8 +524,8 @@ class TableObjectDetector:
                     out.append(v * np.sign(v @ (P[0] - P[-1])))
                 mean = out[0] + out[1]
                 n = np.array([-mean[1], mean[0]]) / max(float(np.linalg.norm(mean)), 1e-6)
-                best = (length, float((out[0] - out[1]) @ n * np.sign((b - a) @ n)))
-        return best
+                cuts.append((float(np.linalg.norm(b - a)) * step, float((out[0] - out[1]) @ n * np.sign((b - a) @ n))))
+        return cuts
 
     def hidden_by(self, blocked):
         """-> function: is this table point (x, y) behind the masked arm, or outside the image?"""
