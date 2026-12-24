@@ -73,7 +73,7 @@ ros2 launch so101_perception top_camera.launch.py cubes:=tags        # the top c
 
 ```bash
 ros2 launch so101_perception table_objects.launch.py [camera:=true]     # next to demo.launch.py top_camera:=true
-ros2 service call /capture_table_reference std_srvs/srv/Trigger          # with the table empty; optional
+ros2 service call /capture_table_reference std_srvs/srv/Trigger          # with the table empty
 python3 scripts/table_objects_image.py IMAGE.jpg --out OVERLAY.jpg [--reference EMPTY.jpg]
 ```
 
@@ -81,6 +81,10 @@ python3 scripts/table_objects_image.py IMAGE.jpg --out OVERLAY.jpg [--reference 
 - Shadows are told from fabric by brightness relative to the lit table and by texture, not by subtracting a reference: the arm's shadow moves with the arm. The reference only removes what always lies on the table.
 - The arm is cut out by its colour and, with `joint_states` and `robot_description`, by its projected model (`scripts/arm_mask.py`).
 - One camera measures no height: the grasp height is the parameter `grasp_z`.
+- A sleeve looks like a sock, so a blob is refused as a sock (red in the annotated image, with the reason) when it comes in over the table's edge (`table_x_min`, `table_y_max`: measure them again when the camera or table moves), is cut by the image border while its sides run on in parallel, is larger than two socks, has skin colour on it, or is a clean rectangle such as a phone. Real socks cut that way are refused too: move them into view.
+- `/table_objects/intruder` (`std_msgs/Bool`, 5 Hz and at every change): somebody reaches into the work area, or something there moved that the robot did not touch; held for 1.5 s. Also true without a camera image for 1 s. No new sock is reported while it is true. Treat a missing or old message as true.
+- **It is not a safety device**: one webcam, colour and shape, about 0.3 s late. It does not see a person beside the table or behind the robot, nor smooth mid-grey cloth, which looks like a shadow. Keep the emergency stop at hand.
+- Capture the reference with the table empty and the arm where it works from: without it, a keyboard or cloth lying at the table's edge is an intruder all the time.
 - Two socks in one heap are split only at a clear neck; otherwise they come as one with a score below 0.6.
 - `table_objects_image.py IMAGE --drift-from CALIBRATION_IMAGE` says whether the camera has turned since its calibration, and what that does to positions on the table.
 

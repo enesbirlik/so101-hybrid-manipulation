@@ -4,6 +4,8 @@
 Subscribes  top_camera/image_full/compressed   1280x720 frames (published while subscribed)
             joint_states, robot_description    to cut the arm out of the image; without them only its colour
 Publishes   table_objects                      vision_msgs/Detection3DArray in base_link, publish_hz
+            table_objects/intruder             std_msgs/Bool, publish_hz and at every change: somebody reaches into
+                                               the work area (intruder.py), held for hold_s
             table_objects/compressed           annotated image, only while subscribed
 Service     capture_table_reference            std_srvs/Trigger: the table is empty now, remember it
                                                (median of the last images -> reference_image)
@@ -20,6 +22,10 @@ One Detection3D per object:
     bbox.size                       sock: extent along the closing direction, across it, height (a guess)
 A sock behind the arm keeps its last pose while its score halves every half_life_s; one that is gone from
 plain view is dropped after lost_s. A sock touching the hand's outline may be held: its score is halved.
+
+table_objects/intruder: true is "stop". It is also true while there is no image younger than image_age_s: not
+seeing is not the same as clear. Subscribers must treat a missing or old message as true. While it is true no
+new sock is reported. It is a convenience, NOT a safety device: keep the emergency stop at hand.
 """
 
 import os
@@ -38,13 +44,14 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, JointState
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
 
 import cube_detection as cd
 import table_objects as to
 from arm_mask import HAND_LINKS, ArmModel
+from intruder import IntruderWatch, WatchParams
 
 NEWEST = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -79,17 +86,25 @@ class TableObjectsNode(Node):
         track = to.TrackParams(**{f.name: f.type(dp(f.name, f.default)) for f in fields(to.TrackParams)})
         with open(calib_file) as f:
             calib = yaml.safe_load(f)
-        self.det = to.TableObjectDetector(calib, cd.load_cube_geometry(cubes_file), params, self.table_z(dp),
-                                          cv2.imread(self.reference_image))
+        watch = WatchParams(**{f.name: f.type(dp("intruder_" + f.name, f.default)) for f in fields(WatchParams)})
+        self.watch_hz = float(dp("intruder_hz", 8.0))
+        self.image_age_s = float(dp("image_age_s", 1.0))       # no image for this long: not known to be clear
+        table_z, reference = self.table_z(dp), cv2.imread(self.reference_image)
+        self.det = to.TableObjectDetector(calib, cd.load_cube_geometry(cubes_file), params, table_z, reference)
+        self.watch = IntruderWatch(calib, watch, params, table_z, reference)
         self.socks, self.cubes = to.SockTracker(track), to.CubeMemory(track)
         self.lock = threading.Lock()                           # trackers, joints, frames
         self.arm, self.joints = None, deque(maxlen=400)
-        self.new_reference = None
+        self.new_reference, self.new_watch_reference = None, None
         self.frames, self.last_run = deque(maxlen=5), 0.0
+        self.last_watch, self.watched, self.intruder = 0.0, None, None
 
         self.pub = self.create_publisher(Detection3DArray, "table_objects", 10)
         self.pub_image = self.create_publisher(CompressedImage, "table_objects/compressed", NEWEST)
         self.create_subscription(CompressedImage, image_topic, self.on_image, NEWEST,
+                                 callback_group=MutuallyExclusiveCallbackGroup())
+        self.pub_intruder = self.create_publisher(Bool, "table_objects/intruder", 10)
+        self.create_subscription(CompressedImage, image_topic, self.on_watch, NEWEST,
                                  callback_group=MutuallyExclusiveCallbackGroup())
         light = MutuallyExclusiveCallbackGroup()
         self.create_subscription(JointState, "joint_states", self.on_joints, 50, callback_group=light)
@@ -98,7 +113,10 @@ class TableObjectsNode(Node):
         self.create_timer(1.0 / float(dp("publish_hz", 5.0)), self.publish, callback_group=light)
         self.get_logger().info(
             f"{image_topic} -> table_objects; reference of the empty table: "
-            + (self.reference_image if self.det.reference is not None else "none (call capture_table_reference)"))
+            + (self.reference_image if reference is not None else "none"))
+        if reference is None:
+            self.get_logger().warn("without a reference, things that always lie at the table's edge count as an "
+                                   "intruder: clear the table and call capture_table_reference")
 
     def table_z(self, dp):
         z = float(dp("table_z", float("nan")))
@@ -124,7 +142,7 @@ class TableObjectsNode(Node):
         with self.lock:
             self.joints.append((t, dict(zip(msg.name, msg.position))))
 
-    def arm_masks(self, t, shape):
+    def arm_masks(self, t, shape, camera, margin_px):
         """Silhouettes of the arm and of the hand around the time of the image, or None, None."""
         if self.arm is None:
             return None, None
@@ -138,8 +156,8 @@ class TableObjectsNode(Node):
         picks = [min(near, key=lambda n: n[0])[1], max(near, key=lambda n: (n[0] <= 0.12, n[0]))[1]]
         arm, hand = np.zeros(shape[:2], np.uint8), np.zeros(shape[:2], np.uint8)
         for q in picks:
-            arm |= self.arm.mask(q, self.det.camera, shape, self.arm_margin_px)
-            hand |= self.arm.mask(q, self.det.camera, shape, self.arm_margin_px, HAND_LINKS)
+            arm |= self.arm.mask(q, camera, shape, margin_px)
+            hand |= self.arm.mask(q, camera, shape, margin_px, HAND_LINKS)
         return arm, hand
 
     # -- images --------------------------------------------------------------------------
@@ -160,19 +178,59 @@ class TableObjectsNode(Node):
             known = [(tr.centre, tr.yaw, cd.geometry_of(self.det.geometry, k).edge) for k, tr, _ in self.cubes.items(t)]
         try:
             self.det.prepare(img.shape)
-            arm, hand = self.arm_masks(t, img.shape)
+            arm, hand = self.arm_masks(t, img.shape, self.det.camera, self.arm_margin_px)
             r = self.det.detect(img, arm, hand, known)
         except Exception as e:  # one bad image must not take the detector down
             self.get_logger().warn(f"detection failed on this image: {type(e).__name__}: {e}", throttle_duration_sec=5.0)
             return
         hidden = self.det.hidden_by(r.blocked)
         with self.lock:
-            self.socks.update(r.socks, t, hidden)
+            self.socks.update(r.socks, t, hidden, intruder=self.intruder_now())
             self.cubes.update(r.cubes, t, hidden)
             tracked = [(f"sock_{tr.k}", tr.sock, tr.grasps, self.socks.score(tr, t)) for tr in self.socks.confirmed()]
         if self.pub_image.get_subscription_count():
             jpg = cv2.imencode(".jpg", to.draw(img, self.det, r, tracked), [cv2.IMWRITE_JPEG_QUALITY, 80])[1]
             self.pub_image.publish(CompressedImage(header=msg.header, format="jpeg", data=jpg.tobytes()))
+
+    # -- people --------------------------------------------------------------------------
+    def on_watch(self, msg):
+        now = time.monotonic()
+        if now - self.last_watch < 1.0 / self.watch_hz:
+            return
+        self.last_watch = now
+        img = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+        if img is None:
+            return
+        t = stamp_s(msg.header.stamp)
+        with self.lock:
+            ref, self.new_watch_reference = self.new_watch_reference, None
+        try:
+            if ref is not None:
+                self.watch.set_reference(ref)
+            img = self.watch.fit(img)
+            arm, hand = self.arm_masks(t, img.shape, self.watch.det.camera, self.arm_margin_px // 2)
+            self.watch.update(img, t, arm, hand)
+        except Exception as e:  # not looked at: image_age_s makes it an intruder
+            self.get_logger().error(f"looking for people failed: {type(e).__name__}: {e}", throttle_duration_sec=5.0)
+            return
+        with self.lock:
+            self.watched = t
+            self.publish_intruder()
+
+    def intruder_now(self):
+        t = self.get_clock().now().nanoseconds * 1e-9
+        return self.watched is None or t - self.watched > self.image_age_s or self.watch.active(t)
+
+    def publish_intruder(self):
+        """With the lock held."""
+        there = self.intruder_now()
+        if there != self.intruder:
+            blind = self.watched is None or not self.watch.active(self.get_clock().now().nanoseconds * 1e-9)
+            self.get_logger().info("work area: " + ("clear" if not there else
+                                                    "no fresh image, not known to be clear" if blind else
+                                                    f"somebody is there ({self.watch.why})"))
+            self.intruder = there
+        self.pub_intruder.publish(Bool(data=there))
 
     def on_capture(self, _, response):
         with self.lock:
@@ -187,7 +245,7 @@ class TableObjectsNode(Node):
             return response
         with self.lock:
             on_table = len(self.socks.confirmed())
-            self.new_reference = ref           # taken over with the next image
+            self.new_reference = self.new_watch_reference = ref        # taken over with the next image
         response.success = True
         response.message = f"saved {self.reference_image}" + (
             f"; {on_table} sock-like thing(s) in view are now taken for a part of the table" if on_table else "")
@@ -200,6 +258,7 @@ class TableObjectsNode(Node):
         arr = Detection3DArray()
         arr.header.frame_id, arr.header.stamp = self.frame, now.to_msg()
         with self.lock:
+            self.publish_intruder()
             socks = [(tr, self.socks.score(tr, t)) for tr in self.socks.confirmed() if tr.age(t) <= self.socks.p.hold_s]
             cubes = [c for c in self.cubes.items(t) if c[1].age(t) <= self.cubes.p.hold_s]
         p = self.det.p
@@ -236,7 +295,7 @@ class TableObjectsNode(Node):
 def main():
     rclpy.init()
     node = TableObjectsNode()
-    executor = MultiThreadedExecutor(num_threads=3)
+    executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     try:
         executor.spin()

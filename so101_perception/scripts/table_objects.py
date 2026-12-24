@@ -21,6 +21,11 @@ Cubes come from cube_detection.py (ArUco, table prior). Socks are what is left o
    fits the open jaws, centred, continuing along the jaws' breadth, free where the fingers land, inside the
    reachable ring. When nothing fits, the thickest middle is offered for a pinch from above, scored low.
 
+6. A person is not a sock. The user's black sleeve looks like a black sock, so shape and place decide, and in
+   doubt the blob is refused (Blob.person says why): it comes in over the table's edge, or is cut by the image
+   (or region) border and its sides do not close in there as the end of a sock does; it is larger or longer than two
+   socks; skin colour is attached to it; it is a clean rectangle (a phone). intruder.py adds what moves.
+
 Heights are NOT measured (one camera): grasp z is a parameter.
 """
 
@@ -100,6 +105,17 @@ class Params:
     single_area_cm2: float = 230.0  # larger than one stretched sock (~190 cm2): probably two
     marker_upscale: float = 2.0     # markers are also searched in the enlarged region (0: not)
     neck_ratio: float = 0.55        # split where the neck is this much narrower than the lobes
+    # not a sock (refused, and an intruder when near the region)
+    table_x_min: float = -0.02      # edges of the table seen by the camera, base_link m (from the 12-24 frames)
+    table_y_max: float = 0.405
+    edge_band: float = 0.012        # this close to an edge counts as coming in over it
+    border_contact: float = 0.015   # m of a blob on the image border: it is cut there and may go on outside
+    border_closing: float = 0.40    # then its two sides must approach each other this fast on their way out, m/m:
+                                    # real socks 0.53 .. 1.53, an arm goes on with parallel sides (about -0.1 .. 0)
+    max_area_cm2: float = 450.0     # two socks in one heap are ~360
+    max_length: float = 0.42        # m; a stretched sock is ~0.28, two in a heap ~0.33
+    max_fill: float = 0.95          # of its bounding rectangle: real socks 0.6 .. 0.8, a straight one 0.94, a phone 0.97
+    skin_cm2: float = 1.5           # skin colour touching a blob
     # jaws
     jaw_open: float = 0.075         # widest fabric taken between the jaws, m: 55 deg open is a gap of ~87 mm
                                     # (pick_place.yaml: 13 mm + 1.35 mm/deg), less 6 mm a side (to be measured)
@@ -132,9 +148,31 @@ class Sock:
 
 
 @dataclass
+class Blob:
+    """A connected patch of not-table on the grid."""
+    mask: np.ndarray                # grid, uint8
+    area_cm2: float                 # its visible part
+    near: bool                      # enough of it lies in the region of interest
+    person: str = ""                # why it cannot be a sock: edge, border, large, skin, rectangle
+
+
+@dataclass
+class Blobs:
+    items: list
+    m: np.ndarray                   # grid masks: all fabric, behind the arm, arm, cubes, skin
+    behind: np.ndarray
+    arm: np.ndarray
+    cubes: np.ndarray
+    skin: np.ndarray
+    fabric: np.ndarray              # image masks
+    blocked: np.ndarray
+
+
+@dataclass
 class Result:
     cubes: list
     socks: list
+    refused: list = field(default_factory=list)     # Blobs that look like a person or are no sock
     fabric: np.ndarray = None       # image mask
     blocked: np.ndarray = None      # image mask of the arm
     markers: list = field(default_factory=list)
@@ -235,12 +273,12 @@ def _runs(m):
 
 
 class TableObjectDetector:
-    def __init__(self, calibration, geometry=None, params=None, table_z=0.0, reference=None):
+    def __init__(self, calibration, geometry=None, params=None, table_z=0.0, reference=None, mm=1.0):
         self.calibration, self.p, self.table_z = calibration, params or Params(), table_z
         self.geometry = geometry
         self.markers = cd.MarkerDetector()
         r = self.p.roi_r_max + self.p.margin
-        self.grid = Grid(self.p.roi_x_min - self.p.margin, r, -r, r)
+        self.grid = Grid(self.p.roi_x_min - self.p.margin, r, -r, r, mm)
         self.camera, self.size, self.static, self.reference = None, None, None, None
         self.set_reference(reference)
 
@@ -267,6 +305,13 @@ class TableObjectDetector:
         px, _ = self.camera.project(np.column_stack([p.roi_r_min * np.cos(a), p.roi_r_min * np.sin(a), ring[:, 2]]))
         cv2.fillConvexPoly(self.region, cv2.convexHull(np.round(px).astype(np.int32)), 0)
         self.roi_grid = ((g.r >= p.roi_r_min) & (g.r <= p.roi_r_max) & (g.X >= p.roi_x_min)).astype(np.uint8)
+        # what is looked at of the grid: distance of every cell to the border of that, m (image, region, foot)
+        inside = self.region.copy()
+        inside[[0, -1]], inside[:, [0, -1]] = 0, 0
+        seen = (g.warp(inside, self.camera, self.table_z + p.sock_mid_z) > 127).astype(np.uint8)
+        self.border = cv2.distanceTransform(np.pad(seen, 1), cv2.DIST_L2, 5)[1:-1, 1:-1] * g.step
+        # distance to the table's edges, m (negative: off the table)
+        self.edge = np.minimum(g.X - p.table_x_min, p.table_y_max - g.Y)
         self.reach_grid = (g.r >= p.grasp_r_min) & (g.r <= p.grasp_r_max) & (g.X >= p.roi_x_min)
 
     def _markers(self, gray):
@@ -303,6 +348,11 @@ class TableObjectDetector:
         shrink = _disc(0.75 * p.texture_window * s)
         rough = cv2.erode((tex > p.texture_high).astype(np.uint8), shrink)
         rough_low = cv2.erode((tex > p.texture_low).astype(np.uint8), shrink)
+        # skin of any tone is warmer than the white table: more red AND more yellow, and darker than the table
+        da, db = lab[..., 0] - ab[0], lab[..., 1] - ab[1]
+        # (the arm's orange reflected on the shadowed table is warm too, but faint and bright)
+        self.skin = ((da > 5) & (db > 6) & (da + db > np.where(ratio < 0.62, 13, 18)) & (ratio > 0.12) & (ratio < 1.0)
+                     & (blocked == 0)).astype(np.uint8)
         return dark, dark_low, rough, rough_low, ratio
 
     def stands_out(self, bgr, blocked, off):
@@ -349,6 +399,7 @@ class TableObjectDetector:
             return m if static is None else m | ((static[0] > 0) & (np.abs(ratio - static[1]) < 0.25))
 
         m, ratio = self.stands_out(bgr, blocked | cube_mask, off)
+        self.ratio = ratio
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disc(21 * s))
         # smooth fabric enclosed by textured fabric; a large bright hole is table
         holes, st = cv2.connectedComponentsWithStats((m == 0).astype(np.uint8), connectivity=4)[1:3]
@@ -385,37 +436,99 @@ class TableObjectDetector:
         blocked = orange_mask(bgr)
         if arm is not None:
             blocked |= arm
-        fabric = self.fabric_mask(bgr, blocked, cube_mask)
-
-        z = self.table_z + p.sock_mid_z
-        mm = 1 / (1000 * g.step)
-        m = (g.warp(fabric, cam, z) > 127).astype(np.uint8)
-        arm_g = (g.warp(blocked, cam, z) > 127).astype(np.uint8)
-        cube_g = (g.warp(cube_mask, cam, z) > 127).astype(np.uint8)
-        # fabric on both sides of a finger of the arm is one piece
-        behind = cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disc(45 * mm)) & arm_g
-        m = cv2.morphologyEx(m | behind, cv2.MORPH_OPEN, _disc(p.min_width * 1000 * mm))
-        visible = m & (1 - behind)
-        n, lab, st, _ = cv2.connectedComponentsWithStats(m)
-        socks = []
-        for i in range(1, n):
-            blob = (lab == i).astype(np.uint8)
-            area = float((blob & visible).sum()) * (g.step * 100) ** 2
-            if area < p.min_area_cm2 or (blob & self.roi_grid).sum() < p.inside_roi * blob.sum():
+        b = self.blobs(bgr, blocked, cube_mask)
+        m, socks = b.m, []
+        for blob in b.items:
+            if blob.person or not blob.near or blob.area_cm2 < p.min_area_cm2:
                 continue
-            for part, one in self._split(blob):
-                s_ = self._sock(part, part & behind, (m & (1 - part)) | cube_g, arm_g, one)
+            for part, one in self._split(blob.mask):
+                s_ = self._sock(part, part & b.behind, (m & (1 - part)) | b.cubes, b.arm, one)
                 if s_ is not None:
                     socks.append(s_)
         if hand is not None and np.any(hand):
-            near = cv2.dilate(g.warp(hand, cam, z), _disc(9 * mm)) > 127
+            near = cv2.dilate(g.warp(hand, cam, self.table_z + p.sock_mid_z), _disc(9 / (1000 * g.step))) > 127
             for s_ in socks:
                 c = np.round(g.to_cell(s_.contour)).astype(int)
                 if near[np.clip(c[:, 1], 0, g.shape[0] - 1), np.clip(c[:, 0], 0, g.shape[1] - 1)].any():
                     s_.at_hand, s_.score = True, 0.5 * s_.score
         socks.sort(key=lambda s_: -s_.score)
         cubes = [e for e in cubes if p.roi_r_min <= np.hypot(*e.centre[:2]) <= p.roi_r_max and e.centre[0] >= p.roi_x_min]
-        return Result(cubes, socks, fabric, blocked, dets)
+        return Result(cubes, socks, [q for q in b.items if q.person], b.fabric, blocked, dets)
+
+    def blobs(self, bgr, blocked, cube_mask):
+        """Everything on the table that is not table, shadow, robot or cube, judged: could it be a sock?"""
+        self.prepare(bgr.shape)
+        g, p, cam = self.grid, self.p, self.camera
+        fabric = self.fabric_mask(bgr, blocked, cube_mask)
+        z, mm, cell = self.table_z + p.sock_mid_z, 1 / (1000 * g.step), (g.step * 100) ** 2
+        m, arm_g, cube_g = ((g.warp(i, cam, z) > 127).astype(np.uint8) for i in (fabric, blocked, cube_mask))
+        skin = self.skin.copy()          # of this image: fabric_mask has just worked it out
+        skin[cv2.dilate(cube_mask, _disc(9 * bgr.shape[1] / 1280.0)) > 0] = 0
+        skin = cv2.morphologyEx(skin * 255, cv2.MORPH_OPEN, _disc(11 * bgr.shape[1] / 1280.0))
+        skin = ((g.warp(skin, cam, z) > 127) & (self.edge > 0.02)).astype(np.uint8)       # the carpet is warm too
+        # fabric on both sides of a finger of the arm is one piece
+        behind = cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disc(45 * mm)) & arm_g
+        m = cv2.morphologyEx(m | behind | skin, cv2.MORPH_OPEN, _disc(p.min_width * 1000 * mm))
+        visible = m & (1 - behind)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m)
+        items = []
+        for i in range(1, n):
+            if st[i, cv2.CC_STAT_AREA] * cell < 5.0:
+                continue
+            blob = (lab == i).astype(np.uint8)
+            area = float((blob & visible).sum()) * cell
+            near = bool((blob & self.roi_grid).sum() >= p.inside_roi * blob.sum())
+            items.append(Blob(blob, area, near, self._person(blob, skin)))
+        return Blobs(items, m, behind, arm_g, cube_g, skin, fabric, blocked)
+
+    def _person(self, blob, skin):
+        """Why this blob cannot be taken for a sock, or ""."""
+        g, p = self.grid, self.p
+        on = blob > 0
+        cell = (g.step * 100) ** 2
+        around = cv2.dilate(blob, _disc(0.02 / g.step))
+        if (around & skin).sum() * cell > p.skin_cm2:
+            return "skin"
+        if np.any(on & (self.edge < p.edge_band)):
+            return "edge"
+        contact, closing = self._at_the_border(blob)
+        if contact > p.border_contact and closing < p.border_closing:
+            return "border"
+        ys, xs = np.nonzero(on)
+        (_, (a, b), _) = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        area = len(xs) * cell
+        if area > p.max_area_cm2 or max(a, b) * g.step > p.max_length:
+            return "large"
+        if area > p.min_area_cm2 and max(a, b) < 3 * min(a, b) and area > p.max_fill * (a + 1) * (b + 1) * cell:
+            return "rectangle"
+        return ""
+
+    def _at_the_border(self, blob, lo=0.008, hi=0.045):
+        """Where the camera's view cuts a blob: length of the cut (m), and how fast the blob's two sides approach
+        each other towards it, measured lo .. hi m along them. Independent of the angle it is cut at."""
+        step, best = self.grid.step, (0.0, 0.0)
+        for c in cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
+            c = c[:, 0]
+            cut = self.border[c[:, 1], c[:, 0]] <= step
+            if cut.all() or not cut.any():
+                continue
+            k = int(np.argmin(cut))                                  # start the walk off the border
+            cut, c = np.roll(cut, -k), np.roll(c, -k, axis=0).astype(float)
+            i = np.flatnonzero(cut)
+            for run in np.split(i, np.flatnonzero(np.diff(i) > 0.02 / step) + 1):
+                a, b = c[run[0]], c[run[-1]]
+                length = float(np.linalg.norm(b - a)) * step
+                if length <= best[0]:
+                    continue
+                out = []
+                for end, way in ((run[0], -1), (run[-1], 1)):
+                    P = c[(end + way * np.arange(int(lo / step), int(hi / step))) % len(c)]
+                    v = np.linalg.svd(P - P.mean(0), full_matrices=False)[2][0]
+                    out.append(v * np.sign(v @ (P[0] - P[-1])))
+                mean = out[0] + out[1]
+                n = np.array([-mean[1], mean[0]]) / max(float(np.linalg.norm(mean)), 1e-6)
+                best = (length, float((out[0] - out[1]) @ n * np.sign((b - a) @ n)))
+        return best
 
     def hidden_by(self, blocked):
         """-> function: is this table point (x, y) behind the masked arm, or outside the image?"""
@@ -613,9 +726,15 @@ class SockTracker:
     def __init__(self, params=None):
         self.p, self.tracks, self.next = params or TrackParams(), {}, 1
 
-    def update(self, socks, t, hidden=lambda xy: False):
-        """hidden(xy): is this table point behind the arm now?"""
-        p, ids, used = self.p, list(self.tracks), set()
+    def update(self, socks, t, hidden=lambda xy: False, intruder=False):
+        """hidden(xy): is this table point behind the arm now?
+        intruder: somebody is at the table. No new sock then, and a known one is only confirmed in its place."""
+        p, used = self.p, set()
+        if intruder:
+            self.tracks = {k: tr for k, tr in self.tracks.items() if tr.views >= p.confirm}
+            socks = [s for s in socks if any(np.linalg.norm(tr.sock.centroid - s.centroid) < 0.02
+                                             and 0.7 < s.area_cm2 / tr.sock.area_cm2 < 1.4 for tr in self.tracks.values())]
+        ids = list(self.tracks)
         if ids and socks:
             D = np.array([[np.linalg.norm(self.tracks[k].sock.centroid - s.centroid) for s in socks] for k in ids])
             # the arm hides a part of a sock and moves its centroid: inside the old outline counts as near
@@ -628,7 +747,7 @@ class SockTracker:
                     self.tracks[ids[i]].update(socks[j], t, p)
                     used.add(j)
         for j, s in enumerate(socks):
-            if j not in used:
+            if j not in used and not intruder:
                 self.tracks[self.next] = SockTrack(self.next, s, t)
                 self.next += 1
         for k in ids:
@@ -707,6 +826,12 @@ def draw(bgr, det, result, socks=None):
         a = np.arccos(np.clip(p.roi_x_min / r, -1, 1))
         a = np.linspace(-a, a, 90)
         line(np.column_stack([r * np.cos(a), r * np.sin(a)]), colour, 1)
+    for blob in result.refused:
+        for c in cv2.findContours(blob.mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            line(det.grid.to_xy(c.reshape(-1, 2)), (0, 0, 255), 2, True)
+        ys, xs = np.nonzero(blob.mask)
+        at, _ = cam.project([[*det.grid.to_xy([xs.mean(), ys.mean()]), z]])
+        text(at[0], f"not a sock: {blob.person}", (80, 80, 255))
     if socks is None:
         socks = [(f"sock {i + 1}", s, s.grasps, s.score) for i, s in enumerate(result.socks)]
     for i, (name, s, grasps, score) in enumerate(socks):
