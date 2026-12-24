@@ -29,7 +29,7 @@ from std_srvs.srv import Trigger  # noqa: E402
 
 from so101_manipulation_interfaces.action import LookTable, PickObject, PlaceObject  # noqa: E402
 
-PHASES = ["transit", "look", "plan", "approach", "descend", "grasp", "lift", "carry", "place_descend", "release"]
+PHASES = ["transit", "look", "plan", "approach", "check", "descend", "grasp", "lift", "carry", "place_descend", "release"]
 
 
 def wait(fut, secs):

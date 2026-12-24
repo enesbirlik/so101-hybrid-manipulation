@@ -39,7 +39,7 @@ def lowest(plan, arm, deg):
     return min(MODEL.lowest(q, math.radians(deg))[1] for q in plan.poses()) * 1000
 
 
-@pytest.mark.parametrize("x, y, yaw", [(20, 12, 60), (26, -5, 100), (18, 0, 0), (12, 22, 30)])
+@pytest.mark.parametrize("x, y, yaw", [(20, 12, 60), (26, -5, 100), (19.5, 0, 0), (12, 19, 30)])
 def test_sock_descent_presses_at_most_as_asked(arm, x, y, yaw):
     plan, name = arm.plan_pick(obj("sock", x, y, yaw), "sock", [], {})
     assert name == "best"

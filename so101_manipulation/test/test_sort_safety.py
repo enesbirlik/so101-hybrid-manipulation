@@ -91,8 +91,9 @@ def test_the_command_stays_above_the_press_limit_whatever_the_servo_correction(s
     assert np.max(np.abs(arm.bias)) <= math.radians(arm.p.descent_bias_max_deg) + 1e-9
 
 
-def test_after_a_contact_nobody_noticed_the_command_does_not_stay_below():
-    arm = skills(SimArm(top=0.0, watched=False))
+@pytest.mark.parametrize("sag", [(0, 0, 0, 0, 0), (0, 2, 2, 0, 0)])
+def test_after_a_contact_nobody_noticed_the_command_does_not_stay_below(sag):
+    arm = skills(SimArm(sag, top=0.0, watched=False))
     plan, _ = arm.plan_pick(obj("sock", 21, 4, 30), "sock", [], {})
     arm.motion.q = np.array(plan.hover.q)
     d = arm.descend(plan, -0.006)
@@ -333,6 +334,32 @@ def test_goes_down_only_to_what_is_still_there(looking, then, goes_down):
     assert looking.book.items[0].used == (["best"] if goes_down else [])
 
 
+def test_no_descent_ends_with_the_arm_still_pushing(looking, monkeypatch):
+    """The jaws close, and open to let go, only after the command went up to where the hand is, contact seen or not."""
+    looking.script = lambda k: talk(looking, [("cube_1", 20, 0, 0.0)])
+    look(looking)
+    did, arm = [], looking.arm
+    plan = SimpleNamespace(roll=0.0, grasp=SimpleNamespace(tilt_deg=0.0), close_yaw=0.0, open_deg=30.0, hover=SimpleNamespace(q=np.zeros(5)),
+                           summary=lambda: "", grasp_h=0.011, release_deg=30.0)
+
+    def close():
+        did.append("close")
+        raise sk.SortFail("test", "")
+    arm.plan_pick, arm.plan_place = lambda *a: (plan, "best"), lambda *a: (plan, np.array([0.17, -0.14]), True)
+    arm.descend, arm.ease, arm.close = lambda *a: did.append("down") or sk.Descent(3, False, 4.0, 0.0), lambda *a: did.append("ease"), close
+    arm.release, arm.prepare_grip = lambda *a: did.append("release"), lambda: ""
+    looking.motion.grip, looking.motion.need_fresh = lambda: 0.0, lambda: None
+    looking.motion.send_async, looking.motion.wait_result = lambda *a, **k: None, lambda *a: True
+    looking.p.dry = False
+    monkeypatch.setattr(looking, "confirm", lambda _: sb.LEFT)
+    assert run_goal(looking, lambda r: looking.pick_body(r, "cube_1", {}))[1] == "test"
+    looking.held = {"id": "cube_1", "kind": "cube", "size": np.array([0.03] * 3), "xy": np.array([0.2, 0.0]), "command_deg": 10.0,
+                    "measured_deg": 12.0, "open_deg": 30.0, "rec": {}}
+    looking.world.pop("cube_1")
+    assert run_goal(looking, lambda r: looking.place_body(r, "", {}), sn.PlaceObject)[1] == "ok"
+    assert did == ["down", "ease", "close", "down", "ease", "release"]
+
+
 # --- Motion ------------------------------------------------------------------------------------------------------------------
 
 def bare_motion(**kw):
@@ -408,3 +435,9 @@ def test_states_that_stop_coming_stop_the_motion(silent):
     with pytest.raises(MotionError, match=silent):
         m.run("arm", [[0.1] * 5], times=[3.0])
     assert gh.canceled and time.monotonic() - t0 < 1.0
+
+
+def test_first_real_runs_go_straight_down():
+    import yaml
+    with open(os.path.join(os.path.dirname(__file__), "..", "config", "sort_table.yaml")) as f:
+        assert yaml.safe_load(f)["table_sort"]["ros__parameters"]["allow_tilt"] is False
