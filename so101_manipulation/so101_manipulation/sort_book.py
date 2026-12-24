@@ -270,7 +270,7 @@ class Verdict:
     why: str
 
 
-def judge(camera_kind, feel_label, confidence, grip_held, trust=0.7) -> Verdict:
+def judge(camera_kind, feel_label, confidence, grip_held, trust=0.55) -> Verdict:
     """One verdict from the camera's class, the feel of the closing jaws and the standing grip (jaws stopped
     above where empty ones stop, or squeezing current).
 

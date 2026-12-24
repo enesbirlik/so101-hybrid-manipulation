@@ -54,7 +54,6 @@ class Grip:
     why: str
     command_deg: float
     measured_deg: float
-    params: object        # SoftGraspParams the standing grip was judged with
     close: object         # feel_close.CloseResult
 
 
@@ -90,10 +89,11 @@ class Skills:
         self.footprint = cl.HandFootprint(model)
         self.floor_nominal = math.radians(sg.gap_angle_deg(p.cube_edge_mm - 1.5, sg.SoftGraspParams()))
         self.grip = RosGripper(node, motion, callback_group)
+        self.feel = FeelParams()                 # its floor is measured (empty and thin fabric differ there): not a parameter
         # never used as a `with` block: leaving it relaxes the grip, and the object is carried from one action to the next
         self.hand = FeelClose(self.grip, CloseParams(
             speed_deg_s=p.close_speed_deg_s, open_speed_deg_s=p.open_speed_deg_s, torque_limit=p.grip_torque_limit,
-            max_lead_deg=p.max_lead_deg, hold_lead_deg=p.hold_lead_deg), FeelParams(floor_deg=p.close_end_deg))
+            max_lead_deg=p.max_lead_deg, hold_lead_deg=p.hold_lead_deg), self.feel)
         self.bias = None
 
     # --- small things -------------------------------------------------------------------------------
@@ -374,7 +374,7 @@ class Skills:
         self.hand.lowered = True                 # from the first publish on, whatever the readback says
         if not self.grip.set_limit(self.p.grip_torque_limit):
             raise SortFail("error", "the low gripper torque limit is not confirmed: not closing the jaws")
-        self.motion.gripper_floor = math.radians(self.p.close_end_deg)
+        self.motion.gripper_floor = math.radians(self.feel.floor_deg)
         return f"gripper torque limit {self.p.grip_torque_limit:.0f} (x0.1 %) confirmed"
 
     def close(self) -> Grip:
@@ -389,25 +389,45 @@ class Skills:
             r = self.hand.close()
         except FeelError as e:
             raise SortFail("error", f"closing: {e}")
-        P = sg.SoftGraspParams(held_current_ma=p.held_current_ma)
         if r.stopped_by in ("telemetry", "torque_limit"):
             raise SortFail("error", f"the close was stopped: {r.stopped_by}")
         if math.isnan(r.hold_deg):
             cmd, g = self.grip_sample()
-            return Grip(r.feel, False, f"nothing stopped the jaws ({g:.1f} deg)", cmd, g, P, r)
-        self.pause(0.3)
-        _, g = self.grip_sample()
-        held, why = sg.held(g, r.hold_deg, P, self.motion.gripper_current_ma(0.3))
+            return Grip(r.feel, False, f"nothing stopped the jaws ({g:.1f} deg)", cmd, g, r)
+        self.pause(0.4)
+        g = self.standing()
+        held, why = self.gripped(r.hold_deg, g)
         if g > p.close_slow_from_deg:
             held, why = False, f"the jaws stopped at {g:.0f} deg, wider than anything to pick"
-        return Grip(r.feel, held, why, r.hold_deg, g, P, r)
+        return Grip(r.feel, held, why, r.hold_deg, g, r)
+
+    def standing(self, secs=0.15) -> float:
+        """Measured gripper angle, mean of the last `secs` (~15 samples): a thin sock holds the jaws only 0.35 deg (4
+        encoder ticks) further open than nothing does."""
+        got = [math.degrees(s.fb["gripper"]) for s in self.motion.samples_since("gripper", time.monotonic() - secs)]
+        return float(np.mean(got)) if got else self.grip_sample()[1]
+
+    def soft_grip(self) -> sg.SoftGraspParams:
+        return sg.SoftGraspParams(held_current_ma=self.p.held_current_ma)
+
+    def gripped(self, command_deg, measured_deg):
+        """(held?, why) of jaws standing at `measured_deg`. At the floor of the close the angle alone decides: the
+        servo draws 12-14 mA there with empty jaws, 17-19 mA on two layers of a sock (real arm, 2026-12-24)."""
+        if command_deg > self.feel.floor_deg + 0.5:
+            return sg.held(measured_deg, command_deg, self.soft_grip(), self.motion.gripper_current_ma(0.3))
+        over = measured_deg - command_deg
+        ok = over > self.feel.rest_sock_deg
+        return ok, f"the jaws rest {over:.2f} deg above the floor ({'more' if ok else 'not more'} than empty ones)"
 
     def still_held(self, held):
         """(held?, why) of the standing grip now."""
-        return sg.held(self.grip_sample()[1], held["command_deg"], held["params"], self.motion.gripper_current_ma(0.3))
+        return self.gripped(held["command_deg"], self.standing())
 
     def lost(self, held) -> bool:
-        return sg.lost(self.grip_sample()[1], held["command_deg"], held["measured_deg"], held["params"],
+        """Has what was held left the jaws? (DropWatch wants this for drop_confirm_s without a break.)"""
+        if held["command_deg"] <= self.feel.floor_deg + 0.5:
+            return not self.gripped(held["command_deg"], self.standing())[0]
+        return sg.lost(self.standing(), held["command_deg"], held["measured_deg"], self.soft_grip(),
                        self.motion.gripper_current_ma(0.3))
 
     def release(self, plan, i, deg, back_mm):

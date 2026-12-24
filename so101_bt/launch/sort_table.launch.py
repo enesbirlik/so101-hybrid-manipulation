@@ -1,14 +1,16 @@
-"""The whole sorting stack: control, move_group, the table_sort node, and (run:=true) the tree that uses it.
+"""The whole sorting stack: control, move_group, top camera and /table_objects (real arm) or a FAKE table (mock), the
+table_sort node, and (run:=true) the tree that uses it.
 
   export ROS_DOMAIN_ID=53
   ros2 launch so101_bt sort_table.launch.py run:=true                 # mock arm, FAKE table and objects
   ros2 launch so101_bt sort_table.launch.py mock:=false               # REAL ARM, dry (4 cm up, jaws stay open)
   ros2 launch so101_bt sort_table.launch.py mock:=false dry:=false    # REAL ARM
+  ... control:=false      demo.launch.py runs already (control, move_group, top_camera:=true): not started again
+  ... perception:=false   table_objects.launch.py runs already
 
 Without run:=true nothing moves until the tree is started:
   install/so101_bt/lib/so101_bt/so101_bt_run <share of so101_bt>/trees/sort_table.xml
-Stop the arm at any time with `so101_sort stop`. On the real arm the top camera node that publishes /table_objects
-has to run as well (it is not started here)."""
+Stop the arm at any time with `so101_sort stop`."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
@@ -27,6 +29,9 @@ def generate_launch_description():
         DeclareLaunchArgument("mock", default_value="true", description="simulated servos and a FAKE table; false: the REAL ARM"),
         DeclareLaunchArgument("dry", default_value=real,
                               description="every motion a few cm up, jaws never close (default: true on the real arm)"),
+        DeclareLaunchArgument("control", default_value="true", description="start control and move_group (demo.launch.py)"),
+        DeclareLaunchArgument("start_top_camera", default_value=arg("control"), description="real arm: start the top camera"),
+        DeclareLaunchArgument("perception", default_value="true", description="real arm: start the /table_objects node"),
         DeclareLaunchArgument("run", default_value="false", description="start sorting once everything is up"),
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("scenario", default_value="", description="mock: JSON list of objects (fake_sort_world.py)"),
@@ -34,7 +39,14 @@ def generate_launch_description():
             [FindPackageShare("so101_manipulation"), "config", "sort_table.yaml"])),
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare("so101_moveit_config"), "launch", "demo.launch.py"]),
-            launch_arguments={"use_mock_hardware": arg("mock"), "sim_servo": arg("mock"), "rviz": arg("rviz")}.items(),
+            launch_arguments={"use_mock_hardware": arg("mock"), "sim_servo": arg("mock"), "rviz": arg("rviz"),
+                              "camera": "false", "top_camera": "false"}.items(),       # camera = the one on the wrist
+            condition=IfCondition(arg("control")),
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare("so101_perception"), "launch", "table_objects.launch.py"]),
+            launch_arguments={"camera": arg("start_top_camera")}.items(),
+            condition=IfCondition(PythonExpression([real, " and '", arg("perception"), "'.lower() in ('true', '1')"])),
         ),
         Node(package="so101_manipulation", executable="fake_sort_world", output="screen", condition=IfCondition(mock),
              parameters=[{"scenario": ParameterValue(arg("scenario"), value_type=str)}]),

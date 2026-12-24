@@ -14,6 +14,7 @@ Parameter `scenario`: JSON list of objects {id, truth, x, y (cm), yaw (deg)} wit
   "miss": [dx, dy] cm        the camera has it this far off until the first try is over
   "drop_cm": d               the first time, it falls out after this much of the way
   "never": true              it always slips out of the jaws
+  "thin": true               a sock of two layers: the jaws rest only ~1.1 deg above their floor (2026-12-24)
 
 It refuses to run on ROS domain 0: the real arm lives there and would go for objects that do not exist."""
 
@@ -38,7 +39,7 @@ SCORE = {"cube": 0.4, "sock": 0.85}                                      # and t
 # where the things lay on 2026-12-24, with one fault each
 SCENARIO = [
     {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [2.0, 2.5]},
-    {"id": "sock_1", "truth": "sock", "x": 19.1, "y": -8.0, "yaw": 75, "drop_cm": 5},
+    {"id": "sock_1", "truth": "sock", "x": 19.1, "y": -8.0, "yaw": 75, "drop_cm": 5, "thin": True},
     {"id": "cube_9", "truth": "sock", "x": 17.2, "y": 9.8, "yaw": -60, "class": "cube"},
     {"id": "cube_52", "truth": "cube", "x": 18.5, "y": 0.6, "yaw": 3, "never": True},
 ]
@@ -54,13 +55,16 @@ class Thing:
         self.miss = np.array(d.get("miss", [0, 0]), float) / 100
         self.drop_m, self.never = d.get("drop_cm", 0) / 100, bool(d.get("never"))
         # jaw angle at which it is touched: gap = 13 mm + 1.35 mm/deg. A bunched sock is ~45 mm thick
-        self.contact = ((30.0 if self.truth == "cube" else 45.0) - 13.0) / 1.35
+        self.thin = bool(d.get("thin"))
+        self.contact = -7.4 if self.thin else ((30.0 if self.truth == "cube" else 45.0) - 13.0) / 1.35
         self.seen, self.last, self.gone_at = None, None, None      # (pose at) and time of the last image it was in
 
     def blocked_at(self, command):
         """Where the jaws stop for this command [deg]: a cube at its width, a sock gives way."""
         if self.truth == "cube":
             return self.contact - 0.2 * max(0.0, self.contact - command)
+        if self.thin:
+            return self.contact - 0.32 * max(0.0, self.contact - command)
         return max(-4.0, self.contact - 0.7 * max(0.0, self.contact - command))
 
 
@@ -121,7 +125,8 @@ class FakeSortWorld(Node):
         for t in self.things:
             r = t.xy - self.mid[:2]
             along, across = abs(float(r @ u)), abs(float(r @ [-u[1], u[0]]))
-            inside = along < max(gap / 2, 0.012) and across < (0.012 if t.truth == "cube" else 0.05) and tip < 0.018
+            # by the time a thin sock is felt the moving jaw has swept 4 cm of it up against the fixed one
+            inside = along < (0.045 if t.thin else max(gap / 2, 0.012)) and across < (0.012 if t.truth == "cube" else 0.05) and tip < 0.018
             if self.grip > t.contact or not self.command < t.contact:
                 continue
             if inside and not t.never:

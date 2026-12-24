@@ -3,6 +3,7 @@
   Sort the table: cubes to one zone, socks to another (so101_manipulation/sort_node.py does the work).
 
   Reading the tree:
+    StartRun              is refused for as long as the controllers are not up (it waits 3 s for them each time)
     Repeat (endless)      one object per round; ends when a child fails
     LookTable             MoveIt to the look pose, look, choose. It is also the retreat after a miss or a drop, and it
                           chooses the same object again until its attempts are used up, then leaves it
@@ -16,7 +17,9 @@
 <root BTCPP_format="4" main_tree_to_execute="SortTable">
   <BehaviorTree ID="SortTable">
     <Sequence name="Sort">
-      <CallTrigger name="StartRun" service="/table_sort/start" message="{run_log}"/>
+      <RetryUntilSuccessful name="StackIsUp" num_attempts="15">
+        <CallTrigger name="StartRun" service="/table_sort/start" message="{run_log}"/>
+      </RetryUntilSuccessful>
       <Fallback name="UntilClear">
         <Repeat name="EachObject" num_cycles="-1">
           <Sequence name="OneObject">

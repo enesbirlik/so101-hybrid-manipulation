@@ -76,7 +76,7 @@ PARAMS = {
     "min_score": (0.2, "detections below this score are ignored (real tag cubes come with 0.36-0.44)"),
     "object_offset_mm": ([0.0, 0.0], "added to every detected x, y: corrects a camera that turned since its calibration (TBM)"),
     "confirm_s": (2.5, "over the zone: wait at most this long for the camera to say the object left its place"),
-    "feel_trust": (0.7, "the fingers overrule the camera from this confidence on (TBM)"),
+    "feel_trust": (0.55, "the fingers overrule the camera from this confidence on (a thin sock reads 0.60, empty 0.75-0.85)"),
     # grasp
     "hover_height": (0.07, "fixed jaw tip above the table before the descent [m]"),
     "cube_open_deg": (30.0, "jaw opening for a cube (~53 mm)"),
@@ -101,7 +101,6 @@ PARAMS = {
     "cube_contact_ok_mm": (5.0, "a contact this close to the end of a cube descent is the table: grip anyway"),
     "sock_contact_max_mm": (20.0, "a contact higher than this above the table is not the table (TBM)"),
     # closing
-    "close_end_deg": (-7.0, "the closing move ends here (closed stop: about -10)"),
     "close_slow_from_deg": (40.0, "slow closing, watched by the feel, from here on (67 mm gap)"),
     "close_speed_deg_s": (6.0, "slow closing speed; feel.py is made for this speed"),
     "open_speed_deg_s": (40.0, "opening, and closing above close_slow_from_deg"),
@@ -109,7 +108,8 @@ PARAMS = {
     "hold_lead_deg": (1.5, "hold and carry with the command this far below where the jaws stopped; larger = firmer, at most "
                            "max_lead_deg (TBM: too weak shows as drops in the carry)"),
     "grip_torque_limit": (200.0, "gripper torque limit from the hover to the release, 0.1 % units (<= 300)"),
-    "held_current_ma": (12.0, "gripper current that means something is squeezed (13-20 mA measured, empty 6); the simulated "
+    "held_current_ma": (12.0, "above the closing floor: gripper current that means something is squeezed (cube 46-67 mA, empty 6; at the "
+                              "floor the angle alone decides); the simulated "
                               "servo invents 35 mA for empty jaws, so the mock launch raises it"),
     "drop_confirm_s": (0.25, "empty jaws for this long = dropped"),
     # moving
@@ -538,7 +538,7 @@ class SortNode(Node):
         rec["label"] = res.label = v.kind
         res.confidence, res.contradiction = float(f.confidence), v.kind != obj.kind
         self.held = {"id": obj.id, "kind": v.kind, "size": obj.size, "xy": obj.xy.copy(), "command_deg": g.command_deg,
-                     "measured_deg": g.measured_deg, "params": g.params, "open_deg": self.arm.open_deg(v.kind, obj.size),
+                     "measured_deg": g.measured_deg, "open_deg": self.arm.open_deg(v.kind, obj.size),
                      "below": p.sock_hang if v.kind == sb.SOCK else p.cube_grasp_height, "grasp_h": max(plan.grasp_h, 0.005),
                      "rec": rec}
         self.enter("lift")
@@ -639,6 +639,11 @@ class SortNode(Node):
             arm.release(plan, d.index, plan.release_deg, p.release_back_mm if held["kind"] == sb.CUBE else 0.0)
         self.held = None
         res.placed_position = Point(x=float(xy[0]), y=float(xy[1]), z=float(self.model.table_z + held["size"][2] / 2))
+        if held.get("dry"):                                    # it still lies where it was: once is enough
+            next(h for h in self.book.items if h.id == held["id"]).skipped = "dry run"
+            res.message = f"dry: went to ({xy[0] * 100:.1f}, {xy[1] * 100:.1f}) cm in the {zone.kind} zone and back up"
+            self.enter("release", res.message)
+            return
         if left == sb.STILL_THERE:
             for h in self.book.items:
                 if h.id == held["id"]:
@@ -647,8 +652,7 @@ class SortNode(Node):
         self.book.note_place(held["id"], held["kind"], xy, held["size"])
         self.world[held["id"]] = sb.Seen(held["id"], held["kind"], np.array([xy[0], xy[1], held["size"][2] / 2]), 0.0,
                                          held["size"], 1.0, time.monotonic())
-        if not held.get("dry"):
-            self.to_check = {"id": held["id"], "xy": xy}
+        self.to_check = {"id": held["id"], "xy": xy}
         res.message = f"{held['id']} put down in the {zone.kind} zone at ({xy[0] * 100:.1f}, {xy[1] * 100:.1f}) cm"
         self.enter("release", res.message)
 

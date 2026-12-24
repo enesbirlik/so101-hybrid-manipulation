@@ -111,3 +111,20 @@ def test_shortest_plan_within_the_wrist_limit():
     twisted = path(a, [0.2, 0, 0, 0, 1.7], b)                 # wrist_roll past the camera cable's 90 deg
     assert shortest([detour, straight, twisted], math.pi / 2) is straight
     assert shortest([twisted], math.pi / 2) is None
+
+
+@pytest.mark.parametrize("command, measured, current, held", [
+    (-9.0, -8.26, 13.0, False),          # empty jaws at the floor draw as much as a held cube's threshold
+    (-9.0, -8.17, 14.0, False),
+    (-9.0, -7.91, 18.0, True),           # two layers of a sock
+    (-9.0, -6.7, 50.0, True),
+    (10.1, 12.4, 60.0, True),            # wooden cube
+    (10.1, 10.7, 6.0, False),
+])
+def test_standing_grip_on_the_measured_angles(arm, command, measured, current, held):
+    """Angles and currents of the real gripper, 2026-12-24 (2026-11-22 for empty jaws above the floor)."""
+    row = SimpleNamespace(fb={"gripper": math.radians(measured)}, ref={"gripper": math.radians(command)})
+    arm.motion.samples_since = lambda *_: [row] * 15
+    arm.motion.gripper_current_ma = lambda *_: current
+    h = {"command_deg": command, "measured_deg": 12.4 if command > 0 else -7.91}
+    assert arm.still_held(h)[0] is held and arm.lost(h) is not held
