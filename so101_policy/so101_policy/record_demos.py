@@ -11,6 +11,8 @@ cube. Sampled at --fps:
   state   measured joints  (shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper), rad
   action  controller reference of the same joints (what the trajectory controllers command), rad
   images  the newest frame of every camera in --cameras, JPEG
+  load    servo load of the same joints, % (signed like the joint)      } contact signals from /dynamic_joint_states;
+  current servo current, A (magnitude, 6.5 mA steps)                    } NaN where the hardware reports none
 
 Raw episodes go to ~/so101_data/demos/raw/<session>/ep_NNNN/ (frames.npz, images/<camera>/NNNNN.jpg,
 meta.json with the target, the outcome and where the cube was seen after the release). A demo is marked
@@ -121,7 +123,7 @@ def main():
 
     import cv2
     import rclpy
-    from control_msgs.msg import JointTrajectoryControllerState
+    from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, JointState
@@ -132,7 +134,7 @@ def main():
     rclpy.init()
     n = rclpy.create_node("so101_record_demos")
     lock = threading.Lock()
-    latest = {"state": {}, "ref": {}, "img": {}, "cubes": {}}
+    latest = {"state": {}, "ref": {}, "img": {}, "cubes": {}, "load": {}, "current": {}}
 
     def on_js(m):
         with lock:
@@ -141,6 +143,13 @@ def main():
     def on_ctl(m):
         with lock:
             latest["ref"].update(zip(m.joint_names, m.reference.positions))
+
+    def on_dyn(m):
+        with lock:
+            for name, iv in zip(m.joint_names, m.interface_values):
+                for k, v in zip(iv.interface_names, iv.values):
+                    if k in ("load", "current"):
+                        latest[k][name] = v
 
     def on_img(name):
         def cb(m):
@@ -158,6 +167,7 @@ def main():
     n.create_subscription(JointState, "/joint_states", on_js, 50)
     n.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state", on_ctl, 50)
     n.create_subscription(JointTrajectoryControllerState, "/gripper_controller/controller_state", on_ctl, 50)
+    n.create_subscription(DynamicJointState, "/dynamic_joint_states", on_dyn, 50)
     for name, topic in cams.items():
         n.create_subscription(Image, topic, on_img(name), qos_profile_sensor_data)
     n.create_subscription(Detection3DArray, "/cubes/tracked", on_cubes, 10)
@@ -205,6 +215,7 @@ def main():
                 with lock:
                     st = [latest["state"].get(j, math.nan) for j in JOINTS]
                     rf = [latest["ref"].get(j, latest["state"].get(j, math.nan)) for j in JOINTS]
+                    contact = [[latest[k].get(j, math.nan) for j in JOINTS] for k in ("load", "current")]
                     imgs = dict(latest["img"])
                 now = time.time()
                 ages = []
@@ -216,7 +227,7 @@ def main():
                     cv2.imwrite(os.path.join(self.ep_dir, "images", name, f"{k:05d}.jpg"), to_bgr(m),
                                 [cv2.IMWRITE_JPEG_QUALITY, 90])
                     ages.append(now - t_rx)
-                self.rows.append((now - self.t0, st, rf, ages))
+                self.rows.append((now - self.t0, st, rf, ages, *contact))
                 k += 1
                 nxt += period
                 time.sleep(max(0.0, nxt - time.time()))
@@ -228,7 +239,9 @@ def main():
                                 t=np.array([r[0] for r in self.rows]),
                                 state=np.array([r[1] for r in self.rows], dtype=np.float32),
                                 action=np.array([r[2] for r in self.rows], dtype=np.float32),
-                                image_age=np.array([r[3] for r in self.rows], dtype=np.float32))
+                                image_age=np.array([r[3] for r in self.rows], dtype=np.float32),
+                                load=np.array([r[4] for r in self.rows], dtype=np.float32),
+                                current=np.array([r[5] for r in self.rows], dtype=np.float32))
             return len(self.rows)
 
     session = a.session or time.strftime("%Y%m%d_%H%M%S")
@@ -236,7 +249,8 @@ def main():
     os.makedirs(sess_dir, exist_ok=True)
     with open(os.path.join(sess_dir, "session.json"), "w") as f:
         json.dump(dict(cube=cube, fps=a.fps, joints=JOINTS, cameras=cams, scale=a.scale, task=a.task,
-                       fixed_target_cm=list(fixed) if fixed else None, units="rad", state="measured /joint_states", action="controller reference"), f, indent=1)
+                       fixed_target_cm=list(fixed) if fixed else None, units="rad", state="measured /joint_states", action="controller reference",
+                       load="servo load, %", current="servo current, A"), f, indent=1)
     rng = np.random.default_rng(a.seed)
     from ament_index_python.packages import get_package_prefix
     fast = os.path.join(get_package_prefix("so101_manipulation"), "lib", "so101_manipulation", "so101_fast_pick")
