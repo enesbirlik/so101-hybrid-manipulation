@@ -8,6 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(ament_index_cpp REQUIRED)
@@ -21,6 +22,7 @@ target_compile_features(so101_bt_nodes PUBLIC cxx_std_17)
 target_link_libraries(so101_bt_nodes PUBLIC
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
+  ${std_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${so101_manipulation_interfaces_TARGETS}
   behaviortree_cpp::behaviortree_cpp)

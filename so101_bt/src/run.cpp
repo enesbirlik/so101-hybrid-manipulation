@@ -105,6 +105,7 @@ int main(int argc, char ** argv)
   rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
+  std::signal(SIGHUP, on_signal);                // the terminal was closed, or the ssh connection broke
   const auto args = rclcpp::remove_ros_arguments(argc, argv);
   Options opt;
   try {
@@ -161,7 +162,7 @@ int main(int argc, char ** argv)
     }
   }
   if (status == BT::NodeStatus::RUNNING) {
-    // Ctrl-C: halt the tree, which cancels running goals. Spin on: a goal the server has not answered yet is
+    // Ctrl-C, kill or a closed terminal: halt the tree, which cancels running goals. Spin on: a goal the server has not answered yet is
     // canceled when it is accepted, and the server's answers show that the cancel arrived.
     RCLCPP_WARN(node->get_logger(), "interrupted, halting the tree");
     tree.haltTree();
