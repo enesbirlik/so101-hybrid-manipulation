@@ -9,7 +9,7 @@ import time
 from collections import Counter, defaultdict
 
 RUNS_DIR = os.path.expanduser("~/so101_data/touch_sort/runs")
-OUTCOMES = ("sorted", "dry", "miss", "lost_in_lift", "dropped", "contact", "unconfirmed", "unreachable",
+OUTCOMES = ("sorted", "dry", "miss", "lost_in_lift", "dropped", "contact", "unconfirmed", "unreachable", "intruder",
             "place_failed", "canceled", "error")
 
 
@@ -85,6 +85,7 @@ def summarise(rows) -> dict:
             "contradictions": sum(1 for r in att if r.get("contradiction")),
             "confusion": {f"{a} -> {b}": n for (a, b), n in sorted(confusion.items(), key=str)},
             "mean_s": sum(r["duration_s"] for r in good) / len(good) if good else None,
+            "intruder_stops": dict(Counter(r["phase"] for r in rows if r["type"] == "intruder_stop")),
             "run_s": rows[-1]["t_s"] if rows else 0.0, "end": None if end is None else end.get("result"),
             "skipped": [] if end is None else end.get("skipped", [])}
 
@@ -104,6 +105,9 @@ def text(rows) -> str:
                    f"{(r.get('message') or '')[:90]}")
     out.append(f"{s['sorted']} sorted in {s['attempts']} attempts, {s['first_try']} at the first try; "
                + ", ".join(f"{k} {v}" for k, v in s["outcomes"].items()))
+    if s["intruder_stops"]:
+        out.append(f"stopped {sum(s['intruder_stops'].values())} times because somebody was at the table: "
+                   + ", ".join(f"{k} {v}" for k, v in s["intruder_stops"].items()))
     if s["mean_s"] is not None:
         out.append(f"{s['mean_s']:.1f} s per sorted object")
     if s["confusion"]:

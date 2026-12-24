@@ -6,6 +6,7 @@ Needs the simulated servos (use_mock_hardware:=true sim_servo:=true). It follows
                   when they arrive, a thing under the hand is repeated with its last pose, the stamp of that image and
                   a falling score, one that is gone from plain view is dropped after 1 s; a sock has a second-best
                   grasp, the size of the whole sock, and a new id once it has been moved
+  /table_objects/intruder  somebody at the table (std_msgs/Bool, 5 Hz and at every change)
   /sim/blocked    what the servos would feel: jaws stopped by a cube, slowed by a sock, the hand on the table
 so the sorting node runs the same code as on the real arm.
 
@@ -15,6 +16,8 @@ Parameter `scenario`: JSON list of objects {id, truth, x, y (cm), yaw (deg)} wit
   "drop_cm": d               the first time, it falls out after this much of the way
   "never": true              it always slips out of the jaws
   "shift_cm": [dx, dy]       somebody moves it this far as soon as the arm sets out for it, once
+  "reach_in": "descent"      somebody reaches in for `reach_s` when the hand comes down on it, or ("carry") is 5 cm
+                             on its way with it; once
   "thin": true               a sock of two layers: the jaws rest only ~1.1 deg above their floor (2026-12-24)
 
 It refuses to run on ROS domain 0: the real arm lives there and would go for objects that do not exist."""
@@ -22,6 +25,7 @@ It refuses to run on ROS domain 0: the real arm lives there and would go for obj
 import json
 import math
 import os
+import time
 from collections import deque
 from statistics import median
 
@@ -31,17 +35,18 @@ from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Bool
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
 
 from .kinematics import ARM, GRIPPER, ArmModel
 
 SIZE = {"cube": (0.03, 0.03, 0.03), "sock": (0.106, 0.178, 0.025)}      # the socks of 2026-12-24
 SCORE = {"cube": 0.4, "sock": 0.85}                                      # and their usual scores
-# where the things lay on 2026-12-24, with one fault each
+# where the things lay on 2026-12-24, with one fault each, and somebody who reaches in twice
 SCENARIO = [
-    {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [-2.0, 2.5]},
+    {"id": "cube_53", "truth": "cube", "x": 27.0, "y": 1.1, "yaw": 0, "miss": [-2.0, 2.5], "reach_in": "descent"},
     {"id": "sock_1", "truth": "sock", "x": 19.1, "y": -8.0, "yaw": 75, "drop_cm": 5, "thin": True},
-    {"id": "cube_9", "truth": "sock", "x": 17.2, "y": 9.8, "yaw": -60, "class": "cube"},
+    {"id": "cube_9", "truth": "sock", "x": 17.2, "y": 9.8, "yaw": -60, "class": "cube", "reach_in": "carry"},
     {"id": "cube_52", "truth": "cube", "x": 18.5, "y": 0.6, "yaw": 3, "never": True},
 ]
 
@@ -57,7 +62,7 @@ class Thing:
         self.drop_m, self.never = d.get("drop_cm", 0) / 100, bool(d.get("never"))
         # jaw angle at which it is touched: gap = 13 mm + 1.35 mm/deg. A bunched sock is ~45 mm thick
         self.shift = np.array(d.get("shift_cm", [0, 0]), float) / 100
-        self.thin = bool(d.get("thin"))
+        self.thin, self.reach_in = bool(d.get("thin")), d.get("reach_in", "")
         self.contact = -7.4 if self.thin else ((30.0 if self.truth == "cube" else 45.0) - 13.0) / 1.35
         self.seen, self.last, self.gone_at = None, None, None      # (pose at) and time of the last image it was in
 
@@ -82,6 +87,9 @@ class FakeSortWorld(Node):
         self.create_subscription(JointState, "/joint_states", self.on_js, 20)
         self.create_subscription(JointTrajectoryControllerState, "/gripper_controller/controller_state", self.on_gripper, 20)
         self.pub = self.create_publisher(Detection3DArray, "/table_objects", 10)
+        self.intruder = self.create_publisher(Bool, "/table_objects/intruder", 10)
+        self.reach_s, self.gone_at = float(self.declare_parameter("reach_s", 3.0).value), 0.0
+        self.create_timer(0.2, self.publish_intruder)
         self.block = self.create_publisher(JointState, "/sim/blocked", 10)
         self.delay_s = float(self.declare_parameter("delay_s", 1.0).value)
         self.looked_at = 0.0
@@ -96,6 +104,15 @@ class FakeSortWorld(Node):
             self.commands.append(math.degrees(m.reference.positions[0]))
             self.command = median(self.commands)
 
+    def publish_intruder(self):
+        self.intruder.publish(Bool(data=time.monotonic() < self.gone_at))
+
+    def reach_in(self, t, when):
+        if t.reach_in == when:
+            t.reach_in, self.gone_at = "", time.monotonic() + self.reach_s
+            self.get_logger().info(f"[fake] somebody reaches in ({when}, {t.id})")
+            self.publish_intruder()
+
     def on_js(self, m):
         d = dict(zip(m.name, m.position))
         if not all(n in d for n in ARM + [GRIPPER]):
@@ -108,6 +125,8 @@ class FakeSortWorld(Node):
             if t.shift.any() and np.linalg.norm(self.mid[:2] - t.xy) < 0.14:
                 self.get_logger().info(f"[fake] {t.id} is moved")
                 t.xy, t.shift = t.xy + t.shift, np.zeros(2)
+            if self.held is None and tip < 0.05 and np.linalg.norm(self.mid[:2] - t.xy) < 0.05:
+                self.reach_in(t, "descent")
         if self.held is not None:
             self.hold(tip)
         elif tip < 0.03:
@@ -149,6 +168,8 @@ class FakeSortWorld(Node):
         t = self.held
         t.xy = self.mid[:2].copy()
         way = float(np.linalg.norm(t.xy - self.from_xy))
+        if way > 0.05:
+            self.reach_in(t, "carry")
         if t.drop_m and way > t.drop_m:
             t.drop_m = 0.0
             self.get_logger().info(f"[fake] {t.id} falls at ({t.xy[0] * 100:.1f}, {t.xy[1] * 100:.1f}) cm")

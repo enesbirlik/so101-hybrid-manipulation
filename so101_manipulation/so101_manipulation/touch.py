@@ -113,12 +113,13 @@ def main():
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from std_msgs.msg import String
+    from .arm_owner import ArmOwner
     from .motion import Motion
     rclpy.init()
     node, node_state = rclpy.create_node("so101_touch"), {}
     node.create_subscription(String, "/cube_pick_place/state", lambda m: node_state.update(json.loads(m.data)),
                              QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    motion = Motion(node, ReentrantCallbackGroup())
+    owner, motion = ArmOwner(node), Motion(node, ReentrantCallbackGroup())
     ex = MultiThreadedExecutor(3)
     ex.add_node(node)
     threading.Thread(target=ex.spin, daemon=True).start()
@@ -136,6 +137,8 @@ def main():
         time.sleep(1.5)                  # the pick node's latched state
         if node_state.get("state", "idle") != "idle" or node_state.get("held"):
             raise SystemExit("the pick node is busy or holds a cube: not moving the arm")
+        if taken := owner.taken_after_discovery():
+            raise SystemExit(f"{taken}: not moving the arm")
         for k in range(a.repeat):
             for xy, poses, over in zip(points, plans, high):
                 q = np.asarray(motion.q_arm())

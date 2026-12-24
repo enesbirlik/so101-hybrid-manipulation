@@ -47,7 +47,7 @@ install/so101_bt/lib/so101_bt/so101_bt_run -set place_x_cm=18 -set place_y_cm=12
   (`-groot-port 0` turns it off).
 - A cube that falls out on the way is looked for and picked again (once); any other failed place is tried again
   with the cube still in hand. Real arm, 2026-12-22, jaws opened on purpose during the carry: SUCCESS after 39 s.
-- Ctrl-C halts the tree, which cancels the running goal.
+- Ctrl-C, SIGTERM or a closed terminal (SIGHUP) halts the tree, which cancels the running goal. While a goal runs its leaf publishes the goal's id on `/goal_heartbeat` at every tick; `table_sort` cancels a goal whose heartbeat stops, e.g. because the runner was killed.
 
 In the sim (`ROS_DOMAIN_ID=42`, mock hardware with `sim_servo:=true`, `so101_sim` world, detector,
 `pick_place.launch.py`) the classical tree succeeded twice in a row, 24.7 s and 25.8 s per pick and place.

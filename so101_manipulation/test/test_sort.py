@@ -33,8 +33,17 @@ def test_seen_means_in_new_images():
     assert set(tb.look(1.0)[0]) == {"cube_1"}                       # 0.4 is the usual score of a real tag cube
     s, u, h = tb.look(2.0)                                          # it came in after that, but was seen before
     assert (s, u) == ({}, {}) and set(h) == {"cube_1"} and tb.clock < 2.0
-    s, u, _ = tb.look(1.6)
-    assert s == {} and set(u) == {"cube_1"}                         # a single image is not enough
+    s, u, _ = tb.look(1.4)
+    assert s == {} and set(u) == {"cube_1"}                         # two images are not enough
+
+
+@pytest.mark.parametrize("xs, still", [((20, 22), False), ((20, 20.8, 21.6), False), ((20, 21, 21, 22), False), ((20, 20.9, 20.1), True)])
+def test_settled_means_no_two_sightings_apart(xs, still):
+    """20 and 22 cm are both 1 cm from their median, 21."""
+    tb = sb.ObjectTable(min_images=2)
+    for k, x in enumerate(xs):
+        tb.update(0.25 * k, 0.25 * k, [seen("cube_1", x, 0, 0.25 * k)])
+    assert bool(tb.look(-1.0)[0]) is still
 
 
 def test_a_repeated_message_is_one_sighting():
@@ -101,6 +110,27 @@ def test_still_there_behind_the_hand():
     assert at_hover(tb, 9.0) is None                       # camera quiet
     camera(tb, 3.0, 3.3, [])
     assert at_hover(tb, 4.1) is False                      # gone
+
+
+def test_not_behind_the_hand_when_somebody_was_there():
+    last = seen("cube_1", 20, 0, 1.0)
+    tb = camera(sb.ObjectTable(), 0.0, 1.1, [("cube_1", 20, 0)])
+    camera(tb, 1.25, 3.0, [], listed=[last])
+    for raised, there in ((0.5, True), (1.4, False)):          # before | after the last sighting at 1.0
+        assert tb.still_at("cube_1", SPOT, 2.0, 3.8, 15.0, 0.012, raised)[0] is there
+
+
+def test_intruder_needs_word_from_the_camera():
+    i = sb.Intruder()
+    assert i.why(0.0) and not i.clear(0.0)                  # nothing heard yet
+    for t in np.arange(0.0, 3.1, 0.2):
+        i.hear(False, t)
+        assert not i.why(t) and i.clear(t) is (t >= 2.0)
+    assert i.why(4.2) and not i.clear(4.2)                  # silence
+    i.hear(False, 5.0)
+    assert not i.why(5.0) and not i.clear(6.0) and i.since(4.9)
+    i.hear(True, 6.0)
+    assert i.why(6.0)
 
 
 def test_the_two_grasps_of_a_sock_may_change_places():

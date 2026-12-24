@@ -9,7 +9,14 @@
   ~/report  std_srvs/Trigger   end the run and answer with its summary
   ~/state   std_msgs/String    (transient local) JSON: run, action, phase, what is held
   /arm_owner  std_msgs/String  (transient local) JSON {"owner": "table_sort"} from ~/start until the run ends, else
-                               {"owner": ""}: others that move the arm can look here first
+                               {"owner": ""}: others that move the arm ask arm_owner.py first
+
+A goal runs only as long as its own client says that it is alive: /goal_heartbeat (std_msgs/String) with the goal's id
+in hex, at least once per `client_lost_s`. so101_bt's leaves send it; `ros2 action send_goal` does not.
+
+/table_objects/intruder (std_msgs/Bool) true, or not heard for 1 s, stops the arm where it is, at any phase, and keeps
+every motion from starting; what is held stays held. ~/look waits until the table has been clear for 2 s and goes on
+by itself. A convenience, not a safety device.
 
 so101_bt's sort_table.xml calls them in turn. Every attempt becomes one line in ~/so101_data/touch_sort/runs/*.jsonl
 (sort_log.py; `so101_sort summary` prints it), the closing curves go next to it (*_curves.jsonl).
@@ -37,7 +44,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.signals import SignalHandlerOptions
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from vision_msgs.msg import Detection3DArray
 
@@ -58,6 +65,12 @@ PARAMS = {
     "expect_mock": (False, "whoever starts this node says which arm it is for; nothing moves when the other one is there"),
     "dry_height": (0.04, "dry: how much higher [m]"),
     "objects_topic": ("/table_objects", "vision_msgs/Detection3DArray, base_link"),
+    "intruder_stop": (True, "stop while /table_objects/intruder says that somebody is at the table, or says nothing"),
+    "intruder_topic": ("/table_objects/intruder", "std_msgs/Bool, 5 Hz"),
+    "intruder_stale_s": (1.0, "no message for this long counts as somebody there"),
+    "intruder_clear_s": (2.0, "nobody there for this long: a look goes on"),
+    "intruder_wait_s": (600.0, "a look waits at most this long for that (shorter than the tree's timeout_s)"),
+    "max_intruder_stops": (20, "after this many in one run a look asks for help: probably false alarms (TBM)"),
     "runs_dir": (sort_log.RUNS_DIR, "where the JSONL logs go"),
     # zones, base_link [cm]
     "cube_zone_cm": ([17.0, -14.0], "centre of the cubes' zone"),
@@ -76,7 +89,7 @@ PARAMS = {
     "look_deg": ([0.0, -74.3, 41.4, 90.0, -85.0], "arm pose that leaves the table free for the top camera"),
     "look_settle_s": (0.3, "images taken earlier than this after the arm stopped do not count"),
     "look_wait_s": (6.0, "look at most this long; it ends as soon as every listed object was seen in new images"),
-    "look_min_images": (2, "images an object must be seen in"),
+    "look_min_images": (3, "images an object must be seen in, no two of them more than 1 cm apart"),
     "max_unsettled": (2, "an object that does not lie still in this many looks in a row is given up"),
     "hover_check_s": (4.0, "at the hover: wait at most this long for the camera's word that the object is still there"),
     "sight_age_s": (15.0, "with the hand hiding it: the last sighting must not be older (TBM; look -> hover takes 5-10 s)"),
@@ -121,7 +134,7 @@ PARAMS = {
                               "floor the angle alone decides); the simulated "
                               "servo invents 35 mA for empty jaws, so the mock launch raises it"),
     "stale_s": (0.3, "joint or controller states older than this stop the arm"),
-    "client_lost_s": (1.0, "a goal whose client has gone for this long is canceled"),
+    "client_lost_s": (1.0, "a goal without a /goal_heartbeat from its client for this long is canceled"),
     "drop_confirm_s": (0.25, "empty jaws for this long = dropped"),
     # moving
     "velocity_scale": (0.3, "MoveIt transfers: fraction of the 3 rad/s limit (slow moves shake: stay above 0.1)"),
@@ -153,6 +166,8 @@ class SortNode(Node):
         self.table = sb.ObjectTable(p.min_score, int(p.look_min_images))
         self.to_monotonic = time.monotonic() - self.get_clock().now().nanoseconds * 1e-9
         self.lock = threading.Lock()
+        self.intruder = sb.Intruder(bool(p.intruder_stop), p.intruder_stale_s, p.intruder_clear_s)
+        self.looked_t = -math.inf        # since when the last look has watched the table
         self.new_book()
         self.held = None                 # dict of what is between the jaws
         self.log = None                  # RunLog of the run
@@ -172,6 +187,8 @@ class SortNode(Node):
                                  latched, callback_group=self.cg)
         self.create_subscription(Detection3DArray, p.objects_topic, self.on_objects, 10, callback_group=self.cg)
         self.create_timer(0.05, self.watch_grip, callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_subscription(Bool, p.intruder_topic, self.on_intruder, 10, callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_subscription(String, "/goal_heartbeat", self.on_heartbeat, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.create_timer(0.2, self.watch_others, callback_group=MutuallyExclusiveCallbackGroup())
         for name, cb in (("start", self.on_start), ("stop", self.on_stop), ("report", self.on_report)):
             self.create_service(Trigger, f"~/{name}", cb, callback_group=self.cg)
@@ -182,6 +199,8 @@ class SortNode(Node):
         self.publish_state()
         self.get_logger().info(f"ready{' (DRY: ' + str(p.dry_height * 100) + ' cm up, jaws stay open)' if p.dry else ''}: cubes "
                                f"to {list(p.cube_zone_cm)}, socks to {list(p.sock_zone_cm)} cm")
+
+        self.warn_unguarded()
 
     # --- inputs and state -----------------------------------------------------------------------------
 
@@ -194,7 +213,7 @@ class SortNode(Node):
         self.book = sb.SortBook([zone(sb.CUBE, False), zone(sb.SOCK, True)], int(p.max_attempts), int(p.max_drops))
         self.world = {}                  # id -> Seen, from the last look, corrected for what was moved since
         self.pickable = set()            # ids of those that lay still in the last look
-        self.picks = self.place_failures = 0
+        self.picks = self.place_failures = self.intruder_stops = 0
         self.to_check = None             # last thing put down: does the camera see it there?
 
     def on_description(self, m):
@@ -225,16 +244,38 @@ class SortNode(Node):
             return "the pick node (cube_pick_place) is busy or holds a cube"
         return ""
 
+    def on_heartbeat(self, m):
+        """Counted by goal id: the topic itself says nothing, anybody may listen or talk there."""
+        goal = self.goal
+        if goal is not None and m.data == goal.id:
+            goal.beat = time.monotonic()
+
     def watch_others(self):
         """During a goal: has its client gone, or did the pick node start to move? Then the goal is canceled."""
         goal = self.goal
         if goal is None:
             return
-        if self.count_subscribers(f"{self.get_fully_qualified_name()}/{goal.name}/_action/feedback"):
-            goal.client_t = time.monotonic()
-        elif goal.client_t is not None and time.monotonic() - goal.client_t > self.p.client_lost_s:
-            goal.give_up = goal.give_up or "its client has gone"
+        if time.monotonic() - goal.beat > self.p.client_lost_s:
+            goal.give_up = goal.give_up or "its client has gone: no /goal_heartbeat"
         goal.give_up = goal.give_up or self.other_busy()
+        if self.intruded(goal):
+            self.motion.stop_all()                            # the goal's thread does this too, unless it hangs
+
+    def on_intruder(self, m):
+        self.intruder.hear(m.data, time.monotonic())
+        goal = self.goal
+        if m.data and goal is not None and self.intruded(goal):
+            self.motion.stop_all()
+
+    def intruded(self, goal) -> bool:
+        """Does this goal have to stop for somebody at the table? Remembered: it does not go on when they leave."""
+        if goal.guarded and not goal.intruder:
+            goal.intruder = self.intruder.why(time.monotonic())
+        return bool(goal.intruder)
+
+    def warn_unguarded(self):
+        if not self.intruder.on:
+            self.get_logger().error("INTRUDER STOP IS OFF (parameter intruder_stop): the arm will NOT stop when somebody reaches in")
 
     def on_objects(self, m):
         if m.header.frame_id not in ("", "base_link"):
@@ -320,9 +361,11 @@ class SortNode(Node):
             gh.abort()
             return res, "error"
         name = {LookTable: "look", PickObject: "pick", PlaceObject: "place"}[kind]
-        goal = self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback, name=name, client_t=None, give_up="")
+        goal = self.goal = SimpleNamespace(handle=gh, feedback=kind.Feedback, name=name, id=bytes(gh.goal_id.uuid).hex(),
+                                           beat=time.monotonic(), give_up="", intruder="",
+                                           guarded=kind is not LookTable)      # a look first waits for a clear table
         self.timer, self.phase, outcome = PhaseTimer(), "", ""
-        self.motion.cancel_check = lambda: self.stopped or gh.is_cancel_requested or bool(goal.give_up)
+        self.motion.cancel_check = lambda: self.stopped or gh.is_cancel_requested or bool(goal.give_up) or self.intruded(goal)
         try:
             self.enter("setup")
             if not self.motion.ready(5.0):
@@ -332,8 +375,12 @@ class SortNode(Node):
             body(res)
             res.success, outcome = True, "ok"
         except Canceled:
-            outcome, res.message = "canceled", (f"stopped during {self.phase}: the arm holds where it is, gripper unchanged"
-                                                + (f" ({goal.give_up})" if goal.give_up else ""))
+            why = goal.give_up or goal.intruder
+            outcome, res.message = "canceled", (f"stopped during {self.phase or 'setup'}: the arm holds where it is, gripper unchanged"
+                                                + (f" ({why})" if why else ""))
+            if goal.intruder and not (self.stopped or gh.is_cancel_requested or goal.give_up):
+                outcome = "intruder"
+                self.note_intruder(goal)
         except SortFail as e:
             outcome, res.message = e.outcome, str(e)
         except MotionError as e:
@@ -341,9 +388,19 @@ class SortNode(Node):
         except Exception as e:  # noqa: BLE001  (never leave a move running behind a dead goal)
             outcome, res.message = "error", f"{type(e).__name__}: {e}"
             self.get_logger().error(res.message)
-        if outcome not in ("ok", "canceled"):
+        if outcome not in ("ok", "canceled", "intruder"):
             self.motion.stop_all()            # e.g. the jaws still opening when the approach failed
         return res, outcome
+
+    def note_intruder(self, goal):
+        """One line in the log for every stop, so that false alarms can be counted."""
+        if self.phase in ("", "setup", "wait"):
+            return                                            # nothing had started yet
+        self.intruder_stops += 1
+        self.get_logger().warn(f"INTRUDER STOP {self.intruder_stops} in {goal.name}/{self.phase}: {goal.intruder}")
+        at = self.arm.hand_xy()
+        self.log.write("intruder_stop", action=goal.name, phase=self.phase, why=goal.intruder, held=self.held and self.held["id"],
+                       hand_cm=None if at is None else [at[0] * 100, at[1] * 100, self.arm.height() * 100])
 
     def finish(self, gh, res, outcome):
         self.timer.stop()
@@ -381,6 +438,7 @@ class SortNode(Node):
                 self.log.end(result="superseded")
             self.log = sort_log.RunLog(self.p.runs_dir, dry=self.p.dry, mock=self.is_mock,
                                        params={k: v for k, v in vars(self.p).items() if k != "runs_dir"})
+            self.warn_unguarded()
             self.stopped = False
             resp.success, resp.message = True, self.log.path
         self.publish_state()
@@ -448,6 +506,35 @@ class SortNode(Node):
         return self.finish(gh, res, outcome)
 
     def look_body(self, res):
+        """Look as soon as nobody is at the table. Somebody comes back meanwhile: stop, wait, and once more."""
+        goal, end = self.goal, time.monotonic() + self.p.intruder_wait_s
+        while True:
+            self.wait_clear(end)
+            goal.guarded = True
+            try:
+                return self.look_once(res)
+            except Canceled:
+                if not goal.intruder or self.stopped or goal.handle.is_cancel_requested or goal.give_up:
+                    raise
+                self.note_intruder(goal)
+            finally:
+                goal.guarded = False                          # first this: another thread may be looking
+                goal.intruder = ""
+
+    def wait_clear(self, end):
+        if self.intruder_stops >= self.p.max_intruder_stops:
+            raise SortFail("error", f"stopped {self.intruder_stops} times because somebody was at the table: false alarms? Help needed")
+        told = -math.inf
+        while not self.intruder.clear(now := time.monotonic()):
+            why = self.intruder.why(now) or f"clear for {now - self.intruder.raised_t:.1f} s"
+            if now > end:
+                raise SortFail("error", f"waited {self.p.intruder_wait_s:.0f} s for a clear table: {why}")
+            if now - told > 10.0:
+                self.enter("wait", why)
+                told = now
+            self.arm.pause(0.05)
+
+    def look_once(self, res):
         p, held = self.p, self.held
         if self.place_failures >= p.max_place_failures:
             raise SortFail("error", f"{held['id'] if held else 'an object'} could not be placed {self.place_failures} times: help needed")
@@ -474,6 +561,7 @@ class SortNode(Node):
                 break
         if clock < since:
             raise SortFail("error", f"nothing new on {p.objects_topic} in {p.look_wait_s:.0f} s: is the camera side running?")
+        self.looked_t = since
         snap = {**seen, **unsettled}
         self.world, self.pickable = {**hidden, **snap}, set(seen)      # the others stay in the way, but are not picked
         for o in seen.values():
@@ -529,6 +617,10 @@ class SortNode(Node):
                 self.let_go()
             if rec:
                 self.write(rec, outcome, res.message)
+            if outcome == "intruder" and "variant" in rec and self.held is None:      # nobody's failure: it was not tried
+                h = self.book.history(self.world[rec["object"]])
+                h.attempts, self.picks = h.attempts - 1, self.picks - 1
+                h.used.remove(rec["variant"])
         elif self.held is not None:
             self.timer.stop()
             self.held["rec"]["timing"] = self.timer.totals()       # the place finishes this record
@@ -543,6 +635,7 @@ class SortNode(Node):
             raise SortFail("error", f"{obj_id} was not seen in the last look")
         if obj_id not in self.pickable:
             raise SortFail("error", f"{obj_id} was hidden or moving in the last look: look again")
+        self.need_new_look()
         hist, kind = book.history(obj), book.kind_of(obj)
         hist.attempts += 1
         self.picks += 1
@@ -574,6 +667,7 @@ class SortNode(Node):
         ok, why = self.still_there(obj, time.monotonic())
         rec["at_hover"] = why
         if not ok:
+            self.motion.check_cancel()                         # somebody at the table: that is the reason to log
             hist.used.remove(variant)                          # it was not tried
             raise SortFail("moved", f"not going down to {obj.id}: {why}")
         self.enter("check", why)
@@ -596,7 +690,8 @@ class SortNode(Node):
                          "grasp_h": p.cube_grasp_height, "rec": {**rec, "label": kind}}
             res.label, res.message = kind, f"dry: went to {obj.id} and back up"
             return
-        # with contact 1.5 mm up: the moving jaw swings 0.6 mm lower than the fixed one while it closes
+        # with contact 1.5 mm up: on its arc the moving jaw goes up to 2.8 mm lower than the fixed one (near 10 deg) and
+        # ends 1-2 mm higher at the floor of the close
         arm.ease(plan, 0.0015 if d.contact else 0.0)
         self.enter("grasp")
         g = arm.close()
@@ -638,13 +733,18 @@ class SortNode(Node):
             return self.p.dry_height - 0.01
         return -self.p.sock_press_mm / 1000 if press else -min(3.0, self.p.sock_press_mm) / 1000
 
+    def need_new_look(self):
+        if self.intruder.since(self.looked_t):
+            raise SortFail("intruder", "somebody was at the table after the last look: look again")
+
     def still_there(self, obj, since):
         """(yes?, why) at the hover, before going down: does the object lie where the grasp was planned for?"""
         p, why = self.p, ""
         moved_m = (p.moved_sock_mm if obj.kind == sb.SOCK else p.moved_cube_mm) / 1000
         while time.monotonic() < since + p.hover_check_s:
             with self.lock:
-                ok, why = self.table.still_at(obj.id, obj.xy, since, time.monotonic(), p.sight_age_s, moved_m)
+                ok, why = self.table.still_at(obj.id, obj.xy, since, time.monotonic(), p.sight_age_s, moved_m,
+                                              self.intruder.raised_t if self.intruder.on else -math.inf)
             if ok is not None:
                 return ok, why
             self.arm.pause(0.05)
@@ -691,8 +791,8 @@ class SortNode(Node):
                 outcome = res.outcome = "dropped"
                 self.dropped(held, rec, self.drop_reason)
                 return self.finish(gh, res, outcome)
-            if outcome in ("canceled", "error", "place_failed") and self.held is not None:
-                self.place_failures += outcome != "canceled"
+            if outcome in ("canceled", "intruder", "error", "place_failed") and self.held is not None:
+                self.place_failures += outcome not in ("canceled", "intruder")
                 held["rec"]["timing"] = {}                     # still in the jaws: a later place gets its own line
             else:
                 self.place_failures = 0
@@ -703,6 +803,7 @@ class SortNode(Node):
         p, arm, held = self.p, self.arm, self.held
         if held is None:
             raise SortFail("error", "nothing in the jaws")
+        self.need_new_look()
         zone = self.book.zones.get(zone_name or held["kind"])
         if zone is None:
             raise SortFail("error", f"no zone '{zone_name}'")

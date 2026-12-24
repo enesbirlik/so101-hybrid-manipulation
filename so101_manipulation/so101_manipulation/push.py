@@ -249,6 +249,7 @@ def main():
     from std_msgs.msg import String
     from vision_msgs.msg import Detection3DArray
 
+    from .arm_owner import ArmOwner
     from .cube_tracker import cube_topics, quarter_median
     from .fast_pick import LOOK_DEG
     from .kinematics import ARM
@@ -269,7 +270,7 @@ def main():
     node.create_subscription(Detection3DArray, cube_topics(node)[1], on_det, 10)
     node.create_subscription(String, "/cube_pick_place/state", lambda m: node_state.update(json.loads(m.data)),
                              QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    motion = Motion(node, ReentrantCallbackGroup(), min_move_s=0.4)
+    owner, motion = ArmOwner(node), Motion(node, ReentrantCallbackGroup(), min_move_s=0.4)
     ex = MultiThreadedExecutor(3)
     ex.add_node(node)
     spinner = threading.Thread(target=ex.spin, daemon=True)
@@ -386,6 +387,8 @@ def main():
         time.sleep(1.5)                  # the pick node's latched state
         if node_state.get("state", "idle") != "idle" or node_state.get("held") or node_state.get("holding"):
             raise PushError("the pick node is busy or holds a cube: not moving the arm")
+        if not a.dry_run and (taken := owner.taken_after_discovery()):
+            raise PushError(f"{taken}: not moving the arm")
         if a.dry_run:
             code = 0
             xy, yaw, others = find(goals[0], move=False)
