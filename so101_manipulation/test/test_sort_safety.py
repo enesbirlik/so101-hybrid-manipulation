@@ -102,6 +102,19 @@ def test_after_a_contact_nobody_noticed_the_command_does_not_stay_below(sag):
     assert MODEL.lowest(arm.motion.cmds[-1], arm.motion.g)[1] >= -1e-4
 
 
+@pytest.mark.parametrize("sag", [(0, -1.0, -0.1, 0, 0), (0, -1.3, -0.7, 0, 0), (0, -1.6, -1.3, 0, 0)])      # as measured, 2026-11-22
+@pytest.mark.parametrize("table_mm", [0.0, -2.0, -2.6])                                                    # so101_touch: +2.0 .. -2.6
+def test_the_jaws_close_on_a_flat_sock_when_the_descent_felt_nothing(sag, table_mm):
+    """Fabric 2-3 mm thick: the tips have to be under its top, on the table that is really there."""
+    arm = skills(SimArm(sag, top=table_mm / 1000, watched=False))
+    arm.motion.g = math.radians(55)
+    plan, _ = arm.plan_pick(obj("sock", 21, 4, 30), "sock", [], {})
+    arm.motion.q = np.array(plan.hover.q)
+    arm.descend(plan, -arm.p.sock_press_mm / 1000)
+    arm.ease(plan)
+    assert 1000 * arm.height() - table_mm < 1.0
+
+
 @pytest.mark.parametrize("kind", ["cube", "sock"])
 @pytest.mark.parametrize("top_mm", [50, 35, 0])
 def test_contact_is_felt_from_five_centimetres_down(kind, top_mm):

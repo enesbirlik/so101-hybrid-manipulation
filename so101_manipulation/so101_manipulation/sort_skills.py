@@ -159,7 +159,8 @@ class Skills:
     def commands(self, points, bias, floor):
         """Planned poses -> what the servos are told: plus `bias` (their static error), but by FK never with any point
         of the hand under `floor` [m above the table]. The command decides how hard a hand that meets the table
-        without anybody noticing is pressed on it, so this holds for the command, not for the plan."""
+        without anybody noticing is pressed on it, so this holds for the command, not for the plan. On the real arm the
+        bias RAISES the command (lift and elbow hang 1-2 deg low): the hand itself ends 2-6 mm lower than `floor`."""
         grip, out = self.motion.grip(), []
         for p in points:
             q = clamp_arm(np.asarray(p, float) + (0.0 if bias is None else bias), self.motion.roll_limit)
@@ -389,7 +390,8 @@ class Skills:
 
     def ease(self, plan, up=0.0):
         """After a descent, contact or not: command the height the hand really has (plus `up`), so nothing keeps
-        pressing down through a contact that was missed, and never under the table."""
+        pressing down through a contact that was missed. (commands() allows no command under the table; with the real
+        arm's sag that does not lift the hand: it stays where it is, also on a table a little lower than table_z.)"""
         hs = np.array([plan.hover_h] + list(plan.heights))
         Q = np.array([plan.hover.q] + [r.q for r in plan.descent])
         h = float(self.m.tip(self.motion.q_arm())[2] - self.m.table_z) + up
