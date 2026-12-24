@@ -18,6 +18,7 @@ ros2 run so101_policy so101_record_demos 54 --episodes 50 --scale 1.5
   - measured joints (`state`)
   - trajectory-controller references (`action`, what the controllers command)
   - every camera in `--cameras`
+  - servo load [%] and current [A] of every joint (`load`, `current`; sessions since 2026-12-24)
 - **Successful episode:** the chain reported OK and the placed cube was seen within `--max-err-mm` of the target.
 - **Output:** raw episodes in `~/so101_data/demos/raw/<session>/`.
 
@@ -30,6 +31,8 @@ env -u PYTHONPATH ~/.venvs/lerobot/bin/python so101_policy/scripts/to_lerobot.py
 
 - **Stored in the dataset:** joints in degrees, wrist camera as video.
 - **Cameras:** taken from the session, so a session recorded with `--cameras wrist,top=/top_camera/image_raw` gets an `observation.images.top` feature with no other change.
+
+- **Contact signals (off by default):** `--contact` adds load [%] and current [mA] of all joints as `observation.contact` (12 numbers). ACT ignores that name; `--contact-key observation.environment_state` makes it an ACT input. `run_policy.py` does not feed it yet.
 
 Pilot (2026-12-12): 3 of 3 episodes successful, 6.4–7.0 s, ~100 frames each. The converted dataset loads in LeRobot 0.7.0.
 
