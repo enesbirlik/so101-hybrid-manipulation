@@ -58,6 +58,22 @@ class Grip:
     close: object         # feel_close.CloseResult
 
 
+class Planner(GraspPlanner):
+    """GraspPlanner that a cancel interrupts: a plan takes seconds on a loaded machine."""
+
+    def __init__(self, check_cancel, *a, **kw):
+        self.check_cancel = check_cancel
+        super().__init__(*a, **kw)
+
+    def solve(self, *a, **kw):
+        self.check_cancel()
+        return super().solve(*a, **kw)
+
+    def solve_pose(self, *a, **kw):
+        self.check_cancel()
+        return super().solve_pose(*a, **kw)
+
+
 class Skills:
     def __init__(self, node, params, model, motion, moveit, callback_group=None):
         """node: for logging; params: the node's parameters (SimpleNamespace)."""
@@ -65,10 +81,11 @@ class Skills:
         p = params
         roll = math.radians(p.roll_limit_deg)
         common = dict(roll_limit=roll, max_tilt_deg=p.max_tilt_deg, allow_tilt=p.allow_tilt)
-        self.planner = GraspPlanner(model, min_clearance=0.003, freeze_lift_tilt_deg=6.0, **common)
+        self.planner = Planner(motion.check_cancel, model, min_clearance=0.003, freeze_lift_tilt_deg=6.0, **common)
         self.planner.roll_map()
         # the sock planner may command the jaw tips a little under the table: that is how the table is felt
-        self.press_planner = GraspPlanner(model, min_clearance=-p.sock_press_mm / 1000 - 0.0015, freeze_lift_tilt_deg=6.0, **common)
+        self.press_planner = Planner(motion.check_cancel, model, min_clearance=-p.sock_press_mm / 1000 - 0.0015,
+                                     freeze_lift_tilt_deg=6.0, **common)
         self.press_planner._roll_map = self.planner._roll_map
         self.footprint = cl.HandFootprint(model)
         self.floor_nominal = math.radians(sg.gap_angle_deg(p.cube_edge_mm - 1.5, sg.SoftGraspParams()))
