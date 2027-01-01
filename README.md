@@ -1,6 +1,6 @@
 # so101-hybrid-manipulation
 
-**Let classical kinematics and MoveIt 2 solve the easy part fast, let a learned policy (VLA) handle the precise part, and let a Behavior Tree orchestrate the two.**
+**Let classical kinematics and MoveIt 2 solve the easy part fast, let a learned policy (ACT) handle the precise part, and let a Behavior Tree orchestrate the two.**
 
 [![CI](https://github.com/enesbirlik/so101-hybrid-manipulation/actions/workflows/ci.yml/badge.svg)](https://github.com/enesbirlik/so101-hybrid-manipulation/actions/workflows/ci.yml)
 ![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy-22314E)
@@ -66,7 +66,7 @@ Single source of truth: [`roadmap.json`](roadmap.json).
 | 3 | Calibration, URDF matching, fisheye camera calibration | ✅ done (2026-11-01) |
 | 4 | C++ `ros2_control` interface + MoveIt 2 | ✅ done |
 | 5 | Perception: ArUco + object detection → classical pick & place | 🚧 active (cube pick, place and 3-high stacking on the real arm) |
-| 6 | Behavior Tree + demonstration data + VLA policy | ⬜ todo |
+| 6 | Behavior Tree + demonstration data + ACT policy | ⬜ todo |
 | 7 | Hybrid orchestration & benchmark | ⬜ todo |
 
 Legend: ✅ done · 🚧 active · ⬜ todo
@@ -78,7 +78,7 @@ flowchart LR
     CAM["Wrist camera<br/>(135° fisheye)"] --> PER["so101_perception<br/>ArUco + object detection"]
     PER --> BT["so101_bt<br/>Behavior Tree<br/>(handover logic)"]
     BT -- "coarse motion" --> MOV["MoveIt 2<br/>so101_moveit_config"]
-    BT -- "precise phase" --> POL["so101_policy<br/>VLA policy"]
+    BT -- "precise phase" --> POL["so101_policy<br/>ACT policy"]
     MOV --> RC["ros2_control<br/>controllers"]
     POL --> RC
     RC --> HW["so101_hardware<br/>C++ hardware interface"]
@@ -107,7 +107,7 @@ ros2 launch so101_description display.launch.py
 | [`so101_perception/`](so101_perception/) | Wrist camera publisher, fisheye + hand-eye calibration, ArUco cube detector (cube poses in `base_link`) | ✅ package (camera, cubes) |
 | [`so101_manipulation/`](so101_manipulation/) | Cube pick and place: `PickCube` / `PlaceCube` action server (look/search, close-up refinement, vertical and tilted grasps 10–43 cm, soft grasp with a hard gripper floor, stacking), CLI, fake cube for mock tests; actions in `so101_manipulation_interfaces/` | ✅ package (real arm) |
 | [`so101_bt/`](so101_bt/) | Behavior Tree orchestration and handover logic | placeholder (phases 6, 7) |
-| [`so101_policy/`](so101_policy/) | Demonstration data and VLA policy inference | placeholder (phase 6) |
+| [`so101_policy/`](so101_policy/) | Demonstration data and ACT policy inference | placeholder (phase 6) |
 | [`so101_dashboard/`](so101_dashboard/) | Local robot monitor (raylib + Dear ImGui): 3D view, tasks, wrist camera, joint telemetry, click a cube to pick it and the table to place it | ✅ package |
 | [`tools/`](tools/) | Standalone helper scripts: Feetech bus driver, joint calibration, live joint states, teleop, camera calibration | active |
 | [`docs/devlog/`](docs/devlog/) | Dated build log entries | active |

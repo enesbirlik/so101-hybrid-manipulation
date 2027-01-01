@@ -11,7 +11,7 @@ When, and under which condition, should control be handed over from a classical 
 | Condition | Description |
 |---|---|
 | **C — Classical only** | Perception gives a target pose; MoveIt 2 plans and executes the entire task. |
-| **L — Learned only** | The VLA policy controls the arm from start to finish. |
+| **L — Learned only** | The ACT policy controls the arm from start to finish. |
 | **H — Hybrid** | MoveIt 2 brings the gripper to a pre-grasp region; the Behavior Tree hands over to the policy for the precise phase. |
 
 ## Handover triggers (independent variable for H)
