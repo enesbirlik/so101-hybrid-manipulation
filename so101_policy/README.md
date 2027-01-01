@@ -1,6 +1,6 @@
 # so101_policy
 
-Phase 6: demonstration data for a learned (VLA) policy.
+Phase 6: demonstration data for a learned (ACT) policy.
 
 ## Automatic demonstrations
 
@@ -112,6 +112,6 @@ env -u PYTHONPATH ~/.venvs/lerobot/bin/python so101_policy/scripts/to_lerobot.py
 
 ## Next
 
-- A fixed top camera (SmolVLA expects a scene view next to the wrist view).
-- 50–100 episodes, then a SmolVLA fine-tune in the cloud (the local GTX 1650 runs inference only).
+- A fixed top camera (a scene view next to the wrist view).
+- 50–100 episodes, then an ACT policy trained on them.
 - A ROS 2 node that runs the policy and sends its actions through `ros2_control`.
