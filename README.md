@@ -130,6 +130,8 @@ ros2 launch so101_description display.launch.py
 - [Day 11 — The shake is friction, so the planner works around it](docs/devlog/2026-12-10-day-11.md) (2026-12-10)
 - [Day 12 — A 4-second pick, a knock-over tool, and a dashboard that runs them](docs/devlog/2026-12-11-day-12.md) (2026-12-11)
 - [Day 13 — A second look, a release that dragged the cube, and the first benchmark](docs/devlog/2026-12-12-day-13.md) (2026-12-12)
+- [Day 14 — Two learned policies that reach the cube and do not grasp it](docs/devlog/2026-12-17-day-14.md) (2026-12-13 to 2026-12-17)
+- [Day 15 — One camera, a push instead of a grasp, and cubes you can drag on the screen](docs/devlog/2026-12-23-day-15.md) (2026-12-22, 2026-12-23)
 
 New entries follow [`docs/devlog/template.md`](docs/devlog/template.md). Videos are linked from the entries, not stored in the repo.
 
