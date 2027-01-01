@@ -65,6 +65,18 @@ def calibration_grid():
     return [(x, y) for x in (0.17, 0.21, 0.25, 0.29) for y in (-0.12, 0.0, 0.12)]
 
 
+def retreat_times(heights, total_s, slow=1.0, clear_h=0.035):
+    """When each pose of the retreat after a release is due [s]: evenly spread over total_s, the legs that start
+    with the jaw tips lower than clear_h taking `slow` times as long. heights: tip height of the release pose and
+    of every retreat pose [m].
+    Going up at full speed the wrist trails the command by 2-4.5 deg, the lift and the elbow by 1-2 deg the other
+    way: the commanded tip rises straight up, the measured one swings 5-10 mm forward while it is still beside
+    the cube, and the fixed jaw pushes the cube (MuJoCo + SO101SimServo, 2026-12-24)."""
+    n = len(heights) - 1
+    dt = [total_s / n * (slow if heights[k] < clear_h else 1.0) for k in range(n)]
+    return [sum(dt[:k + 1]) for k in range(n)]
+
+
 def grip_held(measured_deg, hold_deg, margin_deg=2.0):
     """Empty jaws stop about 1 deg above their command (servo deadband); a cube keeps them well
     above it (30 mm wooden cube: ~12 deg at a hold command of ~8.5)."""
@@ -103,6 +115,10 @@ def main():
                     help="the jaws back off this far toward the fixed jaw before rising off the placed cube. 4 mm "
                          "dragged the cube along with the fixed jaw by 10-21 mm in the fast chain; 0 gave 2-7 mm "
                          "(camera, cube in the jaws vs after the release, 2026-12-12)")
+    ap.add_argument("--release-slow", type=float, default=1.0,
+                    help="the hand leaves the placed cube this many times slower until the jaw tips are 3.5 cm up "
+                         "(1 = as before). In sim the wrist's lag at full speed swings the fixed jaw into the cube; "
+                         "to be measured on the real arm")
     ap.add_argument("--release-deg", type=float, default=20.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
     ap.add_argument("--closeup-s", type=float, default=0.6,
@@ -497,7 +513,8 @@ def main():
         opened = jaws_open(a.release_deg, 0.6)
         mark("released" if opened else "released (late)")
         up = pl.backed_retreat(place, math.radians(a.open_deg), a.release_back_mm / 1000, 0.035)
-        code = wait_done(arm_goal(up, [0.35 * S * (k + 1) / len(up) for k in range(len(up))]), 5)
+        hs = [float(m.tip(q)[2]) - m.table_z for q in [place.grasp.q] + up]
+        code = wait_done(arm_goal(up, retreat_times(hs, 0.35 * S, a.release_slow)), 5)
         mark("done")
         out.update(ok=code == 0, total_s=log[-1][1], steps=log)
         # where the cube really stands, seen from above right after the release (not timed): tells a cube
