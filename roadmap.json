@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-23",
+  "updated": "2027-01-01",
   "steps": [
     {
       "id": "parts-bom-print",
@@ -46,8 +46,8 @@
     {
       "id": "bt-demos-vla",
       "title": {
-        "tr": "Behavior Tree + gösterim verisi + VLA politikası",
-        "en": "Behavior Tree + demonstration data + VLA policy"
+        "tr": "Behavior Tree + gösterim verisi + ACT politikası",
+        "en": "Behavior Tree + demonstration data + ACT policy"
       },
       "status": "active"
     },
