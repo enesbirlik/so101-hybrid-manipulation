@@ -40,9 +40,7 @@ constexpr double MEMORY_S = 30.0;         // the detector's memory_s: ghosts fad
 constexpr double PLACED_CONFIRM_S = 0.3;  // detections this long after the release can confirm a place
 constexpr float PLACED_MATCH_M = 0.02f;   // ... when they are this close to where it was put
 constexpr double PLACED_DISAGREE_S = 4.0; // fresh detections elsewhere for this long: the detector wins
-constexpr float GRASP_TIP_HEIGHT = 0.011f;   // fixed jaw tip above the cube's bottom (pick_place.yaml)
-constexpr float HOLD_GRIPPER_RAD = 12.5f * DEG2RAD;   // jaws closed on a 30 mm cube
-const char * MOVING_JAW_LINK = "moving_jaw_so101_v1_link";
+constexpr float GRASP_TIP_HEIGHT = 0.006f;   // finger tips above the cube's bottom (pick_place.yaml)
 
 // Cube colours by id: the colours of the printed cube sheet (K0 pink, K1 blue, K2 green, K3 peach,
 // K4 lilac, K5 magenta), a little more saturated to read on the dark background. Same values as
@@ -455,31 +453,20 @@ void RobotView::load_model(const std::string & xml)
       }
     }
   }
-  // what the cube view needs from the meshes: the moving jaw's tip (the vertex farthest from its
-  // joint, as so101_manipulation's kinematics take it) and the base's footprint on the table
-  have_moving_tip_ = false;
-  float tip_norm = -1.0f;
+  // what the cube view needs from the meshes: the base's footprint on the table
   const std::string root = model_->getRoot() ? model_->getRoot()->name : "";
   std::vector<Vector3> base_points;
   float base_low = 1e9f;
   for (const Visual & v : visuals_) {
-    if (v.table || (v.link != MOVING_JAW_LINK && v.link != root)) {
+    if (v.table || v.link != root) {
       continue;
     }
     const Mesh & mesh = meshes_[v.mesh];
     for (int i = 0; mesh.vertices && i < mesh.vertexCount; ++i) {
       const Vector3 p = Vector3Transform(Vector3{mesh.vertices[3 * i], mesh.vertices[3 * i + 1],
           mesh.vertices[3 * i + 2]}, v.origin);
-      if (v.link == MOVING_JAW_LINK) {
-        if (Vector3Length(p) > tip_norm) {
-          tip_norm = Vector3Length(p);
-          moving_tip_local_ = p;
-          have_moving_tip_ = true;
-        }
-      } else {
-        base_points.push_back(p);
-        base_low = std::min(base_low, p.z);
-      }
+      base_points.push_back(p);
+      base_low = std::min(base_low, p.z);
     }
   }
   base_min_ = base_max_ = Vector2{0, 0};
@@ -492,16 +479,8 @@ void RobotView::load_model(const std::string & xml)
     base_max_ = first ? Vector2{p.x, p.y} : Vector2{std::max(base_max_.x, p.x), std::max(base_max_.y, p.y)};
     first = false;
   }
-  if (have_moving_tip_) {   // the tip distance with the jaws closed on a cube
-    const LinkPoses p = forward_kinematics(JointValues{{"gripper", HOLD_GRIPPER_RAD}});
-    if (p.count("gripper_frame_link") && p.count(MOVING_JAW_LINK)) {
-      hold_gap_ = Vector3Distance(translation(p.at("gripper_frame_link")),
-          Vector3Transform(moving_tip_local_, p.at(MOVING_JAW_LINK)));
-    }
-  }
-  TraceLog(LOG_INFO, "3D view: %s, %zu links, %zu visuals, jaw tip gap at %.1f deg %.1f mm, base %.0fx%.0f mm",
-    model_->getName().c_str(), model_->links_.size(), visuals_.size(), HOLD_GRIPPER_RAD * RAD2DEG,
-    hold_gap_ * 1000.0f, (base_max_.x - base_min_.x) * 1000.0f, (base_max_.y - base_min_.y) * 1000.0f);
+  TraceLog(LOG_INFO, "3D view: %s, %zu links, %zu visuals, base %.0fx%.0f mm",
+    model_->getName().c_str(), model_->links_.size(), visuals_.size(), (base_max_.x - base_min_.x) * 1000.0f, (base_max_.y - base_min_.y) * 1000.0f);
 }
 
 LinkPoses RobotView::forward_kinematics(const JointValues & q) const
@@ -694,11 +673,7 @@ void RobotView::draw_shadows(const LinkPoses & poses) const
   const auto tip = poses.find("gripper_frame_link");
   const auto wrist = poses.find("gripper_link");
   if (tip != poses.end() && wrist != poses.end()) {
-    Vector3 jaws = translation(tip->second);
-    const auto jaw = poses.find(MOVING_JAW_LINK);
-    if (have_moving_tip_ && jaw != poses.end()) {
-      jaws = Vector3Lerp(jaws, Vector3Transform(moving_tip_local_, jaw->second), 0.5f);
-    }
+    const Vector3 jaws = translation(tip->second);
     const Vector3 w = translation(wrist->second);
     const float hj = std::max(0.0f, jaws.z - table_top_), hw = std::max(0.0f, w.z - table_top_);
     draw_soft_disc(Vector3{jaws.x, jaws.y, z}, 0.022f + hj * 0.3f, 0.5f * std::clamp(1.0f - hj / 0.3f, 0.0f, 1.0f));
@@ -845,22 +820,15 @@ LinkPoses RobotView::ghost_poses(const Ghost & ghost, const JointValues & q, boo
 bool RobotView::jaw_cube_pose(const LinkPoses & poses, float edge, Matrix & out) const
 {
   const auto tip = poses.find("gripper_frame_link");
-  const auto jaw = poses.find(MOVING_JAW_LINK);
-  if (!have_moving_tip_ || tip == poses.end() || jaw == poses.end()) {
+  if (tip == poses.end()) {
     return false;
   }
-  const Vector3 fixed = translation(tip->second);
-  const Vector3 moving = Vector3Transform(moving_tip_local_, jaw->second);
-  const float gap = Vector3Distance(fixed, moving);
-  if (gap < 1e-4f) {
-    return false;
-  }
-  const Vector3 close = Vector3Scale(Vector3Subtract(moving, fixed), 1.0f / gap);
+  const Vector3 close = Vector3Negate(column(tip->second, 0));   // the fingers slide along it
   // approach: wrist -> tip = +z of gripper_frame_link; the tips sit GRASP_TIP_HEIGHT above the
-  // cube's bottom, so the centre is a little behind them. Between the jaws: the gap midpoint as
-  // the pick node grasps, the gap capped at the closed-on-a-cube width (opening jaws do not move it)
+  // cube's bottom, so the centre is a little behind them. gripper_frame_link is the middle of the
+  // gap at every opening: both fingers close and centre the cube there
   const Vector3 approach = Vector3Normalize(column(tip->second, 2));
-  const Vector3 centre = Vector3Subtract(Vector3Add(fixed, Vector3Scale(close, std::min(gap, hold_gap_) / 2)),
+  const Vector3 centre = Vector3Subtract(translation(tip->second),
       Vector3Scale(approach, edge / 2 - GRASP_TIP_HEIGHT));
   const Vector3 z = Vector3Negate(approach);
   const Vector3 x = Vector3Normalize(Vector3Subtract(close, Vector3Scale(z, Vector3DotProduct(close, z))));

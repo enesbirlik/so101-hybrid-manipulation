@@ -146,10 +146,6 @@ private:
   Matrix last_jaw_pose_{};           // the held cube's pose in the last frame
   bool last_jaw_valid_ = false;
   double last_update_ = -1.0;
-  // the gripper's geometry, from the model
-  Vector3 moving_tip_local_{};       // moving jaw tip in its link frame (farthest mesh vertex)
-  bool have_moving_tip_ = false;
-  float hold_gap_ = 0.03f;           // tip distance with the jaws closed on a cube
   // the base's footprint on the table (base_link xy box), from the root link's meshes
   Vector2 base_min_{0, 0}, base_max_{0, 0};
   std::vector<Vector3> path_;        // tool (gripper_frame_link) positions along the last plan
