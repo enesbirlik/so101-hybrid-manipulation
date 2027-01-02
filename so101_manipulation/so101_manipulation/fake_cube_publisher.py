@@ -13,8 +13,8 @@ for 0.3 s after.
 Parameters: cube (k), x, y [m], yaw_deg, rate_hz, noise_mm, visible_cone_deg (the cube is only "seen"
 while it lies within this angle of the wrist camera's optical axis, from the hand-eye file, to
 exercise the search; <= 0: always), far_bias_mm [bx, by] added in far views (the far view is less
-accurate, so the close-up refinement has something to correct); far = the fixed jaw tip higher
-than far_height (0.10 m) above the table; publish_tracked (true); fov_check (false: the cube is only
+accurate, so the close-up refinement has something to correct); far = the finger tips higher
+than far_height (0.09 m) above the table; publish_tracked (true); fov_check (false: the cube is only
 "seen" when its top marker lies in the fisheye image, not behind the jaws and large enough, the
 same model as grasp.visible()); size_mm [x, y, z] (default [30, 30, 30]: the ArUco cube) = the box
 published in bbox.size (x along the yaw axis, z = height; the centre sits at table + z/2), so a mock run
@@ -47,7 +47,7 @@ class FakeCubes(Node):
         self.noise = float(self.declare_parameter("noise_mm", 0.5).value) / 1000
         self.vis = float(self.declare_parameter("visible_cone_deg", 0.0).value)
         self.bias = np.array(self.declare_parameter("far_bias_mm", [0.0, 0.0]).value, float) / 1000
-        self.far_h = float(self.declare_parameter("far_height", 0.10).value)
+        self.far_h = float(self.declare_parameter("far_height", 0.09).value)
         self.tracked = bool(self.declare_parameter("publish_tracked", True).value)
         self.fov = bool(self.declare_parameter("fov_check", False).value)
         sz = [float(v) for v in self.declare_parameter("size_mm", [30.0, 30.0, 30.0]).value]

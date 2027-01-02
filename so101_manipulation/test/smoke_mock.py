@@ -10,7 +10,7 @@ It starts its own FAKE cube publisher and pick_place node per scenario (and stop
   miss       no simulated contact: PickCube runs search .. verify and ends cleanly "not held"
              (with cube_source:=detections, the /cubes/detections fallback; the others use
              /cubes/tracked through cube_source:=auto)
-  pick_place simulated cube blocking the jaws at 12.5 deg (where the real arm held a paper cube): PickCube succeeds, PlaceCube puts it down
+  pick_place simulated cube blocking the jaws at 70 deg (a 30 mm cube by design): PickCube succeeds, PlaceCube puts it down
   search     the cube is only "visible" from a pan away from the start: the view sweep finds it,
              and a far-view bias of 6 mm is corrected by the close-up refinement
   reach      cube 50 cm out: rejected in approach with a reach message
@@ -27,7 +27,7 @@ It starts its own FAKE cube publisher and pick_place node per scenario (and stop
   clutter    two FAKE cubes 4.7 cm apart: cube_2 (yaw 20) and cube_4 along cube_2's first closing
              direction: the pick closes across the line to cube_4, not along it; then a place right next
              to cube_4 is refused (the cube would land on it)
-  clutter_refuse  cube_2 (yaw 0, one reachable closing direction) boxed in by cube_3/4/5 4.7 cm away:
+  clutter_refuse  cube_2 (yaw 0, one reachable closing direction) boxed in by cube_3/4/5 4.3 cm away:
              refused in approach, naming the neighbour, before any move to the hover
   wood       two FAKE wooden cubes of different sizes (cube_11 45 mm, cube_12 25 mm, ids >= 10: wood
              profile): pick the 25 mm one (simulated contact at its width), the floor follows ITS width
@@ -60,6 +60,15 @@ from rclpy.qos import DurabilityPolicy, QoSProfile  # noqa: E402
 
 from so101_manipulation_interfaces.action import PickCube, PlaceCube  # noqa: E402
 
+
+
+def floor_deg(width_mm, squeeze_mm=1.5):
+    """Lowest gripper command on an object (pick_place.yaml: gap_zero_mm, gap_per_deg_mm)."""
+    return (width_mm - squeeze_mm + 3.0) / 0.4712
+
+
+CONTACT = 70.0           # deg, where a 30 mm cube stops the fingers
+OPEN = 119.0             # pick_place.yaml open_deg
 PHASES_PICK = ["search", "approach", "refine", "descend", "grasp", "verify", "lift"]
 
 
@@ -113,11 +122,11 @@ class Driver(Node):
         return self.state
 
     def on_gs(self, m):
-        # mock hardware starts with the gripper at 0 deg (below the floor); count the commands
-        # once the node has moved the gripper above the floor
+        # mock hardware starts with the gripper at 0 deg (below the floor), the search holds it at 68; count the commands
+        # once the node has opened the gripper
         if m.reference.positions:
             r = m.reference.positions[0]
-            if self.min_grip_cmd == math.inf and r < math.radians(20.0):   # not yet opened once
+            if self.min_grip_cmd == math.inf and r < math.radians(100.0):   # not yet opened once
                 return
             self.min_grip_cmd = min(self.min_grip_cmd, r)
 
@@ -209,7 +218,7 @@ def main():
         assert r.failed_phase == "verify" and "not held" in r.message, r.message
         for p in ["search", "approach", "refine", "descend", "grasp"]:
             assert p in ph, f"phase {p} missing: {ph}"
-        floor = (30.0 - 1.5 - 13.0) / 1.35
+        floor = floor_deg(30.0)
         assert d.min_grip_cmd >= math.radians(floor) - 1e-6, f"gripper command {math.degrees(d.min_grip_cmd):.2f} below the floor"
         return True, f"phases {ph}; lowest gripper command {math.degrees(d.min_grip_cmd):.2f} deg; '{r.message}'"
 
@@ -217,9 +226,10 @@ def main():
         st, r, ph = d.call(d.pick, PickCube.Goal(cube_id="cube_2"))
         assert st == S.STATUS_SUCCEEDED, f"pick status {st}: {r.message}"
         assert [p for p in PHASES_PICK if p in ph] == PHASES_PICK, ph
-        assert abs(r.contact_angle_deg - 12.5) < 0.3, r.contact_angle_deg
-        floor = (30.0 - 1.5 - 13.0) / 1.35
-        assert abs(r.hold_angle_deg - floor) < 0.01, r.hold_angle_deg
+        assert abs(r.contact_angle_deg - CONTACT) < 0.5, r.contact_angle_deg
+        floor = floor_deg(30.0)
+        hold = max(floor, CONTACT - 1.5)              # squeeze_deg below the contact
+        assert abs(r.hold_angle_deg - hold) < 0.1, r.hold_angle_deg
         assert d.min_grip_cmd >= math.radians(floor) - 1e-6, f"gripper command {math.degrees(d.min_grip_cmd):.2f} deg below the floor"
         assert abs(r.wrist_roll_deg) <= 90
         assert "timing [s]: " in r.message and "total" in r.message, r.message
@@ -232,7 +242,7 @@ def main():
             assert p in ph2, ph2
         assert math.hypot(r2.placed_position.x - 0.25, r2.placed_position.y + 0.05) < 0.003, r2.placed_position
         g = math.degrees(d.js.get("gripper", 0))
-        assert abs(g - 30) < 1.5, f"gripper {g:.1f} after release"
+        assert abs(g - OPEN) < 1.5, f"gripper {g:.1f} after release"
         s = d.settle_state()
         assert s["holding"] is None and s["last"]["action"] == "place", s
         return True, (f"pick: contact {r.contact_angle_deg:.1f}, hold {r.hold_angle_deg:.1f}, held {r.held_angle_deg:.1f}, "
@@ -298,16 +308,16 @@ def main():
             assert abs(r.wrist_roll_deg) <= 90
             approach = [t for t in d.details if "lean" in t and "outward" in t]
             assert approach, d.details
-            floor = (30.0 - 1.5 - 13.0) / 1.35
+            floor = floor_deg(30.0)
             assert d.min_grip_cmd >= math.radians(floor) - 1e-6
             rows = d.reach
-            assert rows and len(rows) % 5 == 0, rows
+            assert rows and len(rows) % 7 == 0, rows
             st2, r2, ph2 = d.call(d.place, PlaceCube.Goal(x=place_xy[0], y=place_xy[1], on_cube_id="",
                                                           yaw_deg=float("nan")))
             assert st2 == S.STATUS_SUCCEEDED, f"place status {st2}: {r2.message}"
             assert math.hypot(r2.placed_position.x - place_xy[0], r2.placed_position.y - place_xy[1]) < 0.003, \
                 r2.placed_position
-            far_max = max(rows[k + 2] for k in range(0, len(rows), 5) if rows[k + 2] == rows[k + 2])
+            far_max = max(rows[k + 2] for k in range(0, len(rows), 7) if rows[k + 2] == rows[k + 2])
             return True, (f"tilt {r.jaw_tilt_deg:.1f} deg, roll {r.wrist_roll_deg:.0f}: {approach[0]}; "
                           f"{r.message.split('|')[-1].strip()}; place: {r2.message}; ~/reach far max {far_max * 100:.0f} cm")
         return run
@@ -386,8 +396,8 @@ def main():
     def wood():
         st, r, ph = d.call(d.pick, PickCube.Goal(cube_id="cube_12"))
         assert st == S.STATUS_SUCCEEDED, f"pick status {st}: {r.message}"
-        floor = (25.0 - 4.0 - 13.0) / 1.35            # wood profile: squeeze_mm 4 below the 25 mm width
-        assert abs(r.hold_angle_deg - floor) < 0.01, f"hold {r.hold_angle_deg:.2f}, floor {floor:.2f}"
+        floor = floor_deg(25.0, 4.0)            # wood profile: squeeze_mm 4 below the 25 mm width
+        assert floor - 0.01 <= r.hold_angle_deg < floor_deg(25.0, 0.0), f"hold {r.hold_angle_deg:.2f}, floor {floor:.2f}"
         assert d.min_grip_cmd >= math.radians(floor) - 1e-6, f"gripper command {math.degrees(d.min_grip_cmd):.2f} below the floor"
         assert any("wood grip: 25.0 mm" in x for x in d.details), d.details
         s = d.settle_state()
@@ -409,24 +419,24 @@ def main():
     base = {"x": 0.22, "y": 0.03, "yaw_deg": 20.0}
     # the fallback path: per-frame /cubes/detections only, the node's own median window
     scenario("miss", {**base, "publish_tracked": "false"}, {"cube_source": "detections"}, miss)
-    scenario("pick_place", base, {"sim_contact_deg": 12.5}, pick_place)
+    scenario("pick_place", base, {"sim_contact_deg": CONTACT}, pick_place)
     scenario("search", {"x": 0.20, "y": -0.12, "yaw_deg": -30.0, "visible_cone_deg": 10.0, "far_bias_mm": "[6.0, 0.0]"},
              {}, search)
     scenario("reach", {"x": 0.50, "y": 0.0, "yaw_deg": 0.0}, {}, reach)
-    scenario("far", {"x": 0.34, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": 12.5}, far(0.34, (0.30, -0.06)))
-    scenario("far40", {"x": 0.40, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": 12.5}, far(0.40, (0.34, 0.0)))
-    scenario("near", {"x": 0.12, "y": 0.0, "yaw_deg": 45.0}, {"sim_contact_deg": 12.5}, near)
-    scenario("near11", {"x": 0.11, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": 12.5}, near11)
+    scenario("far", {"x": 0.34, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": CONTACT}, far(0.34, (0.30, -0.06)))
+    scenario("far40", {"x": 0.40, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": CONTACT}, far(0.40, (0.34, 0.0)))
+    scenario("near", {"x": 0.12, "y": 0.0, "yaw_deg": 45.0}, {"sim_contact_deg": CONTACT}, near)
+    scenario("near11", {"x": 0.11, "y": 0.0, "yaw_deg": 0.0}, {"sim_contact_deg": CONTACT}, near11)
     scenario("cancel", base, {}, cancel)
     scenario("overview", {"x": 0.27, "y": -0.10, "yaw_deg": 10.0, "fov_check": "true"}, {}, overview)
     scenario("memory", {"x": 0.20, "y": 0.08, "yaw_deg": -30.0, "visible_cone_deg": 10.0}, {}, memory)
     scenario("refine", {**base, "far_bias_mm": "[7.0, 0.0]"}, {}, refine)
-    scenario("clutter", [base, {"cube": 4, "x": k4[0], "y": k4[1], "yaw_deg": 20.0}], {"sim_contact_deg": 12.5}, clutter)
+    scenario("clutter", [base, {"cube": 4, "x": k4[0], "y": k4[1], "yaw_deg": 20.0}], {"sim_contact_deg": CONTACT}, clutter)
     scenario("wood", [{"cube": 11, "x": 0.21, "y": 0.06, "yaw_deg": 10.0, "size_mm": "[45.0, 45.0, 45.0]"},
                       {"cube": 12, "x": 0.25, "y": -0.07, "yaw_deg": -15.0, "size_mm": "[25.0, 25.0, 25.0]"}],
-             {"sim_contact_deg": round((25.0 - 13.0) / 1.35, 2)}, wood)
-    box = [{"cube": 2, "x": 0.22, "y": 0.0, "yaw_deg": 0.0}, {"cube": 4, "x": 0.267, "y": 0.0, "yaw_deg": 0.0},
-           {"cube": 5, "x": 0.22, "y": 0.047, "yaw_deg": 0.0}, {"cube": 3, "x": 0.22, "y": -0.047, "yaw_deg": 0.0}]
+             {"sim_contact_deg": round(floor_deg(25.0, 0.0), 2)}, wood)
+    box = [{"cube": 2, "x": 0.22, "y": 0.0, "yaw_deg": 0.0}, {"cube": 4, "x": 0.263, "y": 0.0, "yaw_deg": 0.0},
+           {"cube": 5, "x": 0.22, "y": 0.043, "yaw_deg": 0.0}, {"cube": 3, "x": 0.22, "y": -0.043, "yaw_deg": 0.0}]
     scenario("clutter_refuse", box, {}, clutter_refuse)
     d.destroy_node()
     rclpy.try_shutdown()

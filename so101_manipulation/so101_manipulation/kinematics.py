@@ -27,8 +27,8 @@ ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"
 GRIPPER = "gripper"
 BASE = "base_link"
 HAND = "gripper_link"
-TIP = "gripper_frame_link"            # the FIXED jaw tip, not the middle of the jaw gap
-MOVING_JAW = "moving_jaw_so101_v1_link"
+TIP = "gripper_frame_link"            # between the two finger tips, whatever the opening
+FINGERS = ("pg_finger_right_link", "pg_finger_left_link")   # open along +x / -x of gripper_link
 
 # MoveIt planning limits (so101_moveit_config/config/joint_limits.yaml), radians
 JOINT_LIMITS = {
@@ -37,10 +37,10 @@ JOINT_LIMITS = {
     "elbow_flex": (-1.69, 1.62),
     "wrist_flex": (-1.65806, 1.65806),
     "wrist_roll": (-2.74385, 2.84121),
-    "gripper": (-0.174533, 1.74533),
+    "gripper": (-0.0429, 2.362),
 }
 
-URDF_LINKS = ["upper_arm_link", "lower_arm_link", "wrist_link", "gripper_link", MOVING_JAW]
+URDF_LINKS = ["upper_arm_link", "lower_arm_link", "wrist_link", "gripper_link", *FINGERS]
 CAMERA_LINKS = ["wrist_camera_mount_link", "wrist_camera_link"]
 
 
@@ -139,7 +139,8 @@ def stl_vertices(path: Path) -> np.ndarray:
 # --- chains ------------------------------------------------------------------------------
 
 class Chain:
-    """Joints from a base link to a tool link: [(name, origin 4x4, axis or None)]."""
+    """Joints from a base link to a tool link: [(driving joint, origin 4x4, axis or None, metres per rad)].
+    The last one is 0 for a revolute joint; a prismatic mimic joint (gripper finger) slides by it."""
 
     def __init__(self, joints):
         self.joints = joints
@@ -149,14 +150,11 @@ class Chain:
 
     def forward(self, q: dict) -> np.ndarray:
         T = np.eye(4)
-        for name, origin, axis in self.joints:
+        for name, origin, axis, slide in self.joints:
             T = T @ origin
-            if axis is not None:
-                a = q.get(name, 0.0)
-                if a:
-                    R = np.eye(4)
-                    R[:3, :3] = axis_angle(axis, a)
-                    T = T @ R
+            a = q.get(name, 0.0) if axis is not None else 0.0
+            if a:
+                T = T @ (transform(t=axis * slide * a) if slide else transform(axis_angle(axis, a)))
         return T
 
 
@@ -176,7 +174,11 @@ def load_chain(path: Path, base: str, tool: str, kinematics: dict | None = None)
             origin = transform(rpy_matrix(*o["rpy"]), o["xyz"])
         else:
             origin = origin_transform(j)
-        chain.append((j.get("name"), origin, axis))
+        name, slide = j.get("name"), 0.0
+        if j.get("type") == "prismatic":
+            mimic = j.find("mimic")          # the fingers: the only sliding joints of the model
+            name, slide = mimic.get("joint"), float(mimic.get("multiplier"))
+        chain.append((name, origin, axis, slide))
         link = j.find("parent").get("link")
     return Chain(chain[::-1])
 
@@ -212,7 +214,7 @@ def link_vertices(path: Path, link: str, mesh_dir: Path) -> np.ndarray:
 
 
 class ArmModel:
-    """FK of the hand, the jaw tips, the camera, and the lowest point of the arm above the table."""
+    """FK of the hand, the finger tips, the camera, and the lowest point of the arm above the table."""
 
     def __init__(self, desc_dir: Path | None = None, table_z: float | None = None):
         d = Path(desc_dir) if desc_dir is not None else description_dir()
@@ -225,21 +227,18 @@ class ArmModel:
         self.table_z = float(kin.get("table_z", 0.0)) if table_z is None or not np.isfinite(table_z) else float(table_z)
 
         self.hand_chain = load_chain(self.urdf, BASE, HAND, self.kinematics)
-        # gripper_link -> fixed tip, and gripper_link -> moving jaw (joint "gripper")
+        # gripper_link -> the point between the finger tips, and -> the fingers (they meet there when closed)
         self.T_hand_tip = load_chain(self.urdf, HAND, TIP).forward({})
-        self.jaw_chain = load_chain(self.urdf, HAND, MOVING_JAW)
-        # moving jaw tip: the jaw mesh vertex farthest from the jaw joint
-        P = link_vertices(self.urdf, MOVING_JAW, self.mesh_dir)
-        self.moving_tip_local = P[np.argmax(np.linalg.norm(P, axis=1))]
+        self.finger_chains = [load_chain(self.urdf, HAND, f) for f in FINGERS]
         self.links = [(name, load_chain(self.urdf, BASE, name, self.kinematics), link_hull(self.urdf, name, self.mesh_dir))
                       for name in URDF_LINKS]
         cam_parent = load_chain(self.urdf, BASE, HAND, self.kinematics)
         self.links += [(name, cam_parent + load_chain(self.camera_xacro, "${parent}", name),
                         link_hull(self.camera_xacro, name, self.mesh_dir)) for name in CAMERA_LINKS]
-        # closing direction of the moving jaw tip in gripper_link (unit), as in grasp_ik.py
-        a = self.jaw_point({GRIPPER: 0.3})
-        b = self.jaw_point({GRIPPER: 0.0})
-        self.close_dir_local = (b - a) / np.linalg.norm(b - a)
+        # closing direction in gripper_link (unit). Both fingers close, so its sign is a convention: that of
+        # the left finger (the old moving jaw's side), which keeps the wrist_roll angles of earlier grasps.
+        right, left = self.finger_points(0.3)
+        self.close_dir_local = (right - left) / np.linalg.norm(right - left)
 
     # q: dict joint -> rad; arm vectors: [pan, lift, elbow, wflex, roll]
     @staticmethod
@@ -251,26 +250,19 @@ class ArmModel:
     def hand(self, q_arm) -> np.ndarray:
         return self.hand_chain.forward(dict(zip(ARM, q_arm)))
 
-    def jaw_point(self, q_grip: dict) -> np.ndarray:
-        """moving jaw tip in gripper_link."""
-        T = self.jaw_chain.forward(q_grip)
-        return T[:3, :3] @ self.moving_tip_local + T[:3, 3]
+    def finger_points(self, grip):
+        """(right, left) inner finger tips in gripper_link at gripper angle `grip` [rad]."""
+        return [self.T_hand_tip[:3, 3] + c.forward({GRIPPER: grip})[:3, 3] for c in self.finger_chains]
 
     def tips(self, q_arm, grip):
-        """(T_hand, fixed tip xyz, moving tip xyz) in base_link."""
+        """(T_hand, right, left finger tip xyz) in base_link."""
         Th = self.hand(q_arm)
-        fixed = Th[:3, :3] @ self.T_hand_tip[:3, 3] + Th[:3, 3]
-        moving = Th[:3, :3] @ self.jaw_point({GRIPPER: grip}) + Th[:3, 3]
-        return Th, fixed, moving
+        return (Th, *(Th[:3, :3] @ p + Th[:3, 3] for p in self.finger_points(grip)))
 
     def tip(self, q_arm) -> np.ndarray:
+        """The point between the finger tips in base_link (it does not move when the jaws do)."""
         Th = self.hand(q_arm)
         return Th[:3, :3] @ self.T_hand_tip[:3, 3] + Th[:3, 3]
-
-    def gap_offset(self, q_arm, grip, fraction=0.5) -> np.ndarray:
-        """(point `fraction` of the way from the fixed to the moving jaw tip) - fixed tip, base_link."""
-        _, fixed, moving = self.tips(q_arm, grip)
-        return fraction * (moving - fixed)
 
     def lowest(self, q_arm, grip):
         """(link, height above the table [m], point) of the lowest point of the arm."""
@@ -286,7 +278,7 @@ class ArmModel:
 
     def lowest_with_load(self, q_arm, grip, load_below=0.0) -> float:
         """Height [m] above the table of the lowest point of the arm, or of a carried object that
-        hangs `load_below` metres under the fixed jaw tip (0: nothing carried)."""
+        hangs `load_below` metres under the finger tips (0: nothing carried)."""
         h = self.lowest(q_arm, grip)[1]
         if load_below > 0:
             h = min(h, self.tip(q_arm)[2] - load_below - self.table_z)

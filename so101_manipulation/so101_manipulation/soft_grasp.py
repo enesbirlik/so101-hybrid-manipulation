@@ -5,7 +5,7 @@ between the commanded and the measured angle. A 30 mm paper cube was crushed on 
 by a close command far below the cube width, so:
 
 HARD RULE: no gripper command ever goes below the FLOOR, the angle of a jaw gap of
-(cube edge - squeeze_mm) (gap ~= 13 mm + 1.35 mm/deg; 30 mm cube, 1.5 mm -> ~11.5 deg). The
+(cube edge - squeeze_mm) (gap = -3 mm + 0.4712 mm/deg; 30 mm cube, 1.5 mm -> ~66.9 deg). The
 closing ramp ENDS at the floor, the hold target is clamped to it, and the motion layer clamps
 every gripper goal to it as well. That alone bounds the force (P x the angle between contact and
 floor), with or without contact detection and torque limits.
@@ -18,9 +18,10 @@ On top of that:
 2. contact detection. Sign convention: the controller's lag (commanded - measured) goes
    NEGATIVE once the jaws are blocked, because the measured angle stays above the falling
    command. Real arm (2026-11-22): free closing -0.3 .. -0.5 deg, at contact (~13.5 deg) -1.2 deg
-   growing to -8 deg; load 4 % -> 6-10 %, current 0.01 -> 0.03-0.05 A. This module works with
+   growing to -8 deg; load 4 % -> 6-10 %, current 0.01 -> 0.03-0.05 A (old jaws; the parallel gripper
+   turns 2.9 x further per mm, thresholds in deg were scaled, not measured yet). This module works with
    blocked = measured - commanded = -(controller lag), which is positive at contact, and reports
-   contact once it is `lag_deg` (1.0) above its free-motion baseline for `samples` samples
+   contact once it is `lag_deg` (2.0) above its free-motion baseline for `samples` samples
    (optionally also |load - baseline| > load_pct). A measured angle BELOW the command
    (overshoot) never counts;
 3. on contact the ramp is preempted by a hold target max(floor, contact - squeeze_deg);
@@ -38,7 +39,7 @@ from statistics import median
 
 @dataclass
 class SoftGraspParams:
-    closing_speed_deg_s: float = 12.0
+    closing_speed_deg_s: float = 15.0
     lag_deg: float = 1.0                  # blocked (measured - commanded) above its baseline = contact
     samples: int = 3                      # ... for this many consecutive samples
     load_pct: float = 0.0                 # |load - baseline| that counts as contact; 0 = off
@@ -46,20 +47,21 @@ class SoftGraspParams:
     min_baseline_samples: int = 5
     warmup_factor: float = 2.5            # threshold x this before the running baseline exists
     squeeze_deg: float = 1.5              # hold target = contact - this (never below the floor)
-    window_deg: float = 5.0               # contact must be within expected +- this
-    empty_deg: float = -9.0               # the gripper's closed stop (informational: commands stop at the floor)
-    # held / empty at the end of the close (real arm, 2026-11-22, 30 mm paper cube): command at the
+    window_deg: float = 14.0              # contact must be within expected +- this
+    empty_deg: float = -2.5               # the gripper's closed stop (informational: commands stop at the floor)
+    # held / empty at the end of the close (old jaws, 2026-11-22, 30 mm paper cube; the same servo, so its
+    # deadband and currents are kept until they are measured on the parallel gripper): command at the
     # floor 11.48 deg -> empty jaws stop at 12.04 (servo deadband 0.56 deg, 6 mA), with the cube at
     # torque limit 20 %: 12.48-12.57 deg, 13-20 mA, held for 10 s
     empty_deadband_deg: float = 0.56      # empty jaws stop this far above the command
     held_angle_margin_deg: float = 0.25   # held: measured > command + deadband + this
     empty_angle_tol_deg: float = 0.15     # empty: measured within this of command + deadband ...
-    held_current_ma: float = 12.0         # held: or the current sustained at/above this
-    empty_current_ma: float = 10.0        # ... and current below this
+    held_current_ma: float = 22.0         # held: or the current sustained at/above this
+    empty_current_ma: float = 16.0        # ... and current below this
     edge_mm: float = 30.0
     squeeze_mm: float = 1.5               # FLOOR = angle for a gap of edge - squeeze_mm
-    gap_zero_mm: float = 13.0
-    gap_per_deg_mm: float = 1.35
+    gap_zero_mm: float = -3.0             # between the finger ribs (grasp.GripperModel)
+    gap_per_deg_mm: float = 0.4712
 
 
 @dataclass
@@ -150,8 +152,8 @@ class ContactDetector:
         return None
 
 
-def expected_contact_deg(edge_mm: float, gap_zero_mm: float = 13.0, gap_per_deg_mm: float = 1.35) -> float:
-    """Gripper angle at which the jaws touch an object `edge_mm` wide (30 mm cube: ~12.6 deg)."""
+def expected_contact_deg(edge_mm: float, gap_zero_mm: float = -3.0, gap_per_deg_mm: float = 0.4712) -> float:
+    """Gripper angle at which the jaws touch an object `edge_mm` wide (30 mm cube: ~70 deg)."""
     return (edge_mm - gap_zero_mm) / gap_per_deg_mm
 
 
@@ -224,12 +226,10 @@ def ramp_trajectory(start_deg: float, pts, p: SoftGraspParams, step_deg: float =
 
 # --- per-object grasp parameters (wooden cubes of different sizes) ------------------------------
 #
-# The gap model (gap ~= 13 mm + 1.35 mm/deg) was measured up to 30 deg. Beyond that it is an
-# extrapolation: the jaw-mesh tips of the URDF give a gap that stays ~5 mm WIDER than the model up to
-# 50 deg (40 deg: mesh 72 mm, model 67; 50 deg: 84 vs 80.5) and about equal at 60 deg. So an opening
-# computed with the model is at least as wide as asked for up to ~55 deg: good enough for the
-# approach opening, which only needs to be wide enough. Contact angles and the floor of cubes up to
-# ~50 mm lie at <= 28 deg, inside the measured range.
+# The gap model is linear over the whole range (rack and pinion) and describes the gap between the finger
+# RIBS, which start 13.5 mm above the tips: what a cube of >= 25 mm meets at the usual grasp height. A
+# smaller one reaches only the flat tips, 3 mm further in: it reads 3 mm too narrow, and the paper profile
+# (floor 1.5 mm under the width) stops short of it: not held, but never crushed.
 
 MAX_SQUEEZE_MM = 10.0    # the floor never sits more than this below the vision width, whatever the profile says
 # The floor sits squeeze_mm + size_uncertainty_mm below the VISION width: a width read too wide (the
@@ -243,10 +243,10 @@ MAX_SQUEEZE_MM = 10.0    # the floor never sits more than this below the vision 
 class GripProfile:
     """How hard to grip (paper: soft, wood: rigid and heavier)."""
     name: str = "paper"
-    torque_limit: float = 200.0      # 0.1 % units
+    torque_limit: float = 120.0      # 0.1 % units
     squeeze_deg: float = 1.5
     squeeze_mm: float = 1.5
-    closing_speed_deg_s: float = 6.0
+    closing_speed_deg_s: float = 15.0
     size_uncertainty_mm: float = 0.0  # vision size error: widens the contact window
 
 
@@ -256,9 +256,9 @@ def gap_mm(angle_deg: float, p: SoftGraspParams) -> float:
 
 
 def approach_open_deg(width_mm: float, open_deg: float, side_mm: float, max_open_deg: float,
-                      gap_zero_mm: float = 13.0, gap_per_deg_mm: float = 1.35) -> float:
+                      gap_zero_mm: float = -3.0, gap_per_deg_mm: float = 0.4712) -> float:
     """Approach opening for an object `width_mm` wide: max(open_deg, angle of width + 2 x side_mm),
-    at most max_open_deg (extrapolated gap model above 30 deg, see above)."""
+    at most max_open_deg (the racks must stay on the pinion)."""
     need = (width_mm + 2 * side_mm - gap_zero_mm) / gap_per_deg_mm
     return float(min(max_open_deg, max(open_deg, need)))
 

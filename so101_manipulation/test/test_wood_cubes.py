@@ -13,7 +13,10 @@ from so101_manipulation import soft_grasp as sg  # noqa: E402
 from so101_manipulation.cube_tracker import (CubeWindow, TrackedState, edge_across, median_size,  # noqa: E402
                                              parse_size, stack_surface)
 
-BASE = sg.SoftGraspParams(closing_speed_deg_s=6.0)
+# old jaws (see test_soft_grasp.py); the sizes and limits must hold for any gap model
+OLD_GAP = (13.0, 1.35)
+BASE = sg.SoftGraspParams(closing_speed_deg_s=6.0, gap_zero_mm=13.0, gap_per_deg_mm=1.35, squeeze_deg=1.5,
+                          window_deg=5.0)
 PAPER = sg.GripProfile("paper", 200.0, 1.5, 1.5, 6.0, 0.0)
 WOOD = sg.GripProfile("wood", 450.0, 4.0, 4.0, 8.0, 3.0)
 
@@ -42,9 +45,9 @@ def test_floor_never_below_width_minus_squeeze(width, prof):
 def test_paper_30mm_unchanged():
     """The paper profile at the nominal edge gives the old params (ArUco behaviour unchanged)."""
     P = sg.params_for_width(BASE, 30.0, PAPER)
-    assert sg.floor_deg(P) == pytest.approx(sg.floor_deg(sg.SoftGraspParams()))
+    assert sg.floor_deg(P) == pytest.approx((28.5 - 13.0) / 1.35)
     assert P.window_deg == BASE.window_deg and P.squeeze_deg == 1.5 and P.closing_speed_deg_s == 6.0
-    assert sg.approach_open_deg(30.0, 30.0, 11.5, 55.0) == 30.0
+    assert sg.approach_open_deg(30.0, 30.0, 11.5, 55.0, *OLD_GAP) == 30.0
 
 
 def test_wood_profile():
@@ -59,17 +62,17 @@ def test_wood_profile():
 
 
 def test_approach_opening_by_size():
-    assert sg.approach_open_deg(25.0, 30.0, 11.5, 55.0) == 30.0                  # open_deg is the minimum
-    a45 = sg.approach_open_deg(45.0, 30.0, 11.5, 55.0)
+    assert sg.approach_open_deg(25.0, 30.0, 11.5, 55.0, *OLD_GAP) == 30.0                  # open_deg is the minimum
+    a45 = sg.approach_open_deg(45.0, 30.0, 11.5, 55.0, *OLD_GAP)
     assert sg.gap_mm(a45, BASE) == pytest.approx(45.0 + 23.0)                   # 40.7 deg
-    assert sg.approach_open_deg(80.0, 30.0, 11.5, 55.0) == 55.0                  # clamped to the max
+    assert sg.approach_open_deg(80.0, 30.0, 11.5, 55.0, *OLD_GAP) == 55.0                  # clamped to the max
 
 
 def test_measured_width_from_contact():
     P = sg.params_for_width(BASE, 45.0, WOOD)
-    contact = sg.expected_contact_deg(42.0)
+    contact = sg.expected_contact_deg(42.0, *OLD_GAP)
     assert sg.gap_mm(contact, P) == pytest.approx(42.0)
-    assert sg.in_window(contact, sg.expected_contact_deg(45.0), P)
+    assert sg.in_window(contact, sg.expected_contact_deg(45.0, *OLD_GAP), P)
 
 
 # --- tracker sizes --------------------------------------------------------------------------
@@ -138,6 +141,6 @@ def test_stack_wood_mixed_sizes():
     assert s == pytest.approx(0.070)
     # release height = lower top + held cube's grasp tip height (+ release gap): the held cube's bottom
     # lands on the lower cube's top whatever its own height
-    grasp_h = min(0.011, 0.45 * 0.040)
+    grasp_h = min(0.006, 0.45 * 0.040)
     release_h = s + grasp_h + 0.002
     assert release_h - grasp_h == pytest.approx(0.072)

@@ -77,7 +77,7 @@ def _work(args):
                                 max_close_elev_deg=max_elev)
     xy = np.array([r * math.cos(math.radians(th)), r * math.sin(math.radians(th))])
     t0 = time.time()
-    plan, msg = _planner.plan_cube(xy, math.radians(yaw), math.radians(30.0))
+    plan, msg = _planner.plan_cube(xy, math.radians(yaw), math.radians(119.0))
     out = dict(tilt_max=max_tilt, r=round(r, 3), th=th, yaw=yaw, ok=plan is not None, s=round(time.time() - t0, 2))
     if plan is not None:
         out.update(tilt=round(plan.grasp.tilt_deg, 1), lean=round(plan.lean_deg, 1), roll=round(math.degrees(plan.roll)),

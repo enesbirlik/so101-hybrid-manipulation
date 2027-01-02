@@ -10,8 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from so101_manipulation import soft_grasp as sg  # noqa: E402
 
-P = sg.SoftGraspParams()
-EXPECTED = sg.expected_contact_deg(30.0)
+# The recorded numbers below are from the old jaws (one rotating jaw, until 2026-12-31): the logic is tested with
+# the parameters it ran with then. The parallel gripper's own values: test_parallel_gripper.py.
+OLD_JAWS = dict(gap_zero_mm=13.0, gap_per_deg_mm=1.35, lag_deg=1.0, squeeze_deg=1.5, window_deg=5.0, empty_deg=-9.0)
+P = sg.SoftGraspParams(closing_speed_deg_s=12.0, **OLD_JAWS)
+EXPECTED = sg.expected_contact_deg(30.0, 13.0, 1.35)
 FLOOR = sg.floor_deg(P)
 
 
@@ -44,22 +47,22 @@ def test_floor_for_a_30mm_cube():
 
 
 def test_floor_scales_with_cube_and_squeeze():
-    assert sg.floor_deg(sg.SoftGraspParams(edge_mm=40.0)) > FLOOR
-    assert sg.floor_deg(sg.SoftGraspParams(squeeze_mm=0.0)) > FLOOR
+    assert sg.floor_deg(sg.SoftGraspParams(**OLD_JAWS, edge_mm=40.0)) > FLOOR
+    assert sg.floor_deg(sg.SoftGraspParams(**OLD_JAWS, squeeze_mm=0.0)) > FLOOR
 
 
 def test_ramp_ends_at_the_floor_never_lower():
     assert sg.ramp_end_deg(EXPECTED, P) == FLOOR
     assert sg.ramp_end_deg(EXPECTED, P) > P.empty_deg
     # whatever the window: the ramp end does not depend on it
-    assert sg.ramp_end_deg(EXPECTED, sg.SoftGraspParams(window_deg=20.0)) == FLOOR
+    assert sg.ramp_end_deg(EXPECTED, sg.SoftGraspParams(**{**OLD_JAWS, "window_deg": 20.0})) == FLOOR
 
 
 def test_hold_target_clamped_to_the_floor():
     assert sg.hold_target_deg(13.5, P) == 13.5 - P.squeeze_deg
     assert sg.hold_target_deg(12.0, P) == FLOOR             # 12.0 - 1.5 would be below the floor
     assert sg.hold_target_deg(-9.0, P) == FLOOR
-    big = sg.SoftGraspParams(squeeze_deg=10.0)
+    big = sg.SoftGraspParams(**{**OLD_JAWS, "squeeze_deg": 10.0})
     assert sg.hold_target_deg(13.5, big) == sg.floor_deg(big)
 
 
@@ -153,7 +156,7 @@ def test_contact_far_outside_the_window_is_flagged():
 
 def test_load_threshold_optional():
     """Real arm: load ~4 % free, 6-10 % right after contact."""
-    p = sg.SoftGraspParams(load_pct=1.5, samples=2)
+    p = sg.SoftGraspParams(**OLD_JAWS, load_pct=1.5, samples=2)
     det = sg.ContactDetector(p, static_baseline_lag=0.0, static_baseline_load=4.0)
     assert det.update(0.0, 20.0, 20.3, load=4.2) is None
     assert det.update(0.01, 19.9, 20.2, load=6.5) is None
@@ -163,8 +166,14 @@ def test_load_threshold_optional():
 
 # --- held ----------------------------------------------------------------------------------------
 
+def test_empty_parallel_gripper_is_not_held():
+    """Real arm, 2027-01-02, nothing between the fingers: (command, where they stopped, mA)."""
+    for cmd, at, ma in ((68.5, 69.08, 12.0), (68.5, 68.73, 8.0), (66.9, 67.32, 9.0), (92.0, 92.29, 7.0), (20.0, 20.48, 10.0)):
+        assert sg.grip_state(at, cmd, sg.SoftGraspParams(), ma)[0] == sg.EMPTY, (cmd, at, ma)
+
+
 def test_held_check_real_arm_numbers():
-    """Real arm, 30 mm paper cube, command at the floor 11.48 deg: empty jaws stop at 12.04 (6 mA);
+    """Real arm, the old jaws, 30 mm paper cube, command at the floor 11.48 deg: empty jaws stop at 12.04 (6 mA);
     with the cube at torque limit 20 %: 12.48-12.57 deg, 13-20 mA."""
     cmd = FLOOR
     assert sg.grip_state(12.04, cmd, P, 6.0)[0] == sg.EMPTY
@@ -172,7 +181,7 @@ def test_held_check_real_arm_numbers():
     assert sg.grip_state(12.48, cmd, P, 13.0)[0] == sg.HELD
     assert sg.grip_state(12.57, cmd, P, 20.0)[0] == sg.HELD
     assert sg.grip_state(12.48, cmd, P, float("nan"))[0] == sg.HELD     # angle alone (no current: mock)
-    assert sg.grip_state(12.10, cmd, P, 15.0)[0] == sg.HELD             # current alone
+    assert sg.grip_state(12.10, cmd, P, 25.0)[0] == sg.HELD             # current alone
     assert sg.grip_state(12.25, cmd, P, 8.0)[0] == sg.UNCERTAIN         # in between: not held
     assert sg.grip_state(11.48, cmd, P, float("nan"))[0] == sg.EMPTY    # mock: no deadband, at the command
     assert not sg.held(12.25, cmd, P, 8.0)[0]
@@ -195,7 +204,7 @@ def test_ramp_start_lag_above_the_window_is_not_contact():
     """Real arm, 2026-11-22, torque limit 20 %: right after the close starts at 29.6 deg the jaw
     trails the ramp by > 1 deg; that counted as contact at 27 deg. Above expected + window the lag
     only trains the baseline; a jaw blocked at 13.5 deg is still caught."""
-    expected = sg.expected_contact_deg(30.0)
+    expected = EXPECTED
     det = sg.ContactDetector(P, static_baseline_lag=0.0, ignore_above_deg=expected + P.window_deg)
     t, cmd, meas = 0.0, 29.6, 29.6
     while cmd > 13.6:
@@ -216,7 +225,7 @@ def test_ramp_start_lag_above_the_window_is_not_contact():
 def test_jaws_blocked_above_the_window_still_seen():
     """Something wide between the jaws stops them at 22 deg: once the command passes the window the
     gap is large, so the detector reports it (the node then aborts as 'early')."""
-    expected = sg.expected_contact_deg(30.0)
+    expected = EXPECTED
     det = sg.ContactDetector(P, static_baseline_lag=0.4, ignore_above_deg=expected + P.window_deg)
     t, cmd, ev = 0.0, 29.6, None
     while cmd > 11.5 and ev is None:
@@ -228,7 +237,7 @@ def test_jaws_blocked_above_the_window_still_seen():
 
 # --- two-speed close (fast above the window, slow inside it) --------------------------------
 
-P6 = sg.SoftGraspParams(closing_speed_deg_s=6.0)
+P6 = sg.SoftGraspParams(closing_speed_deg_s=6.0, **OLD_JAWS)
 
 
 def ramp_command(pts, t, start):

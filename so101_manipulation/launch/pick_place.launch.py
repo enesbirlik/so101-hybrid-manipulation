@@ -1,7 +1,7 @@
 """Cube pick/place action server; optionally a FAKE cube publisher and a simulated contact (mock only).
 
   ros2 launch so101_manipulation pick_place.launch.py                      # with the real detector running
-  ros2 launch so101_manipulation pick_place.launch.py fake_cube:=true sim_contact_deg:=12.6   # mock tests
+  ros2 launch so101_manipulation pick_place.launch.py fake_cube:=true sim_contact_deg:=70   # mock tests
 """
 
 from launch import LaunchDescription

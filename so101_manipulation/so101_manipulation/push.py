@@ -4,7 +4,7 @@
     so101_push 57 25 -10             # cube_57 to (25, -10) cm
     so101_push 57 25 -10  18 12      # ... through these points, in this order
 
-The nearly closed jaws stand upright behind the cube, one jaw left and one right of the push line. The
+The partly closed jaws stand upright behind the cube, one finger left and one right of the push line. The
 ~18 mm gap between them is narrower than the cube, so it is pushed at two points: it turns until its face
 lies flat on both jaws and then follows, where a single fingertip would let it spin away. Pulling a cube
 toward the base is the same push from its far side. After every push the camera is asked where the cube
@@ -24,9 +24,10 @@ from dataclasses import dataclass
 import numpy as np
 
 EDGE = 0.03                   # m, cube edge
-GRIP = math.radians(3.0)      # jaws: ~18 mm free between them, a 30 mm cube cannot get in
-TIP_H = 0.018                 # m, fixed jaw tip over the table; the lowest point of the hand is ~8 mm under it
-OVER_H = 0.075                # m, tip height above the start point and after the push
+GRIP = math.radians(38.0)     # jaws: ~18 mm free between the finger tips, a 30 mm cube cannot get in
+TIP_H = 0.010                 # m, finger tips (the lowest point of the hand) over the table
+REACH = 0.015                 # m, first guess of how far the fingers stick out ahead of the point between them
+OVER_H = 0.055                # m, tip height above the start point and after the push
 APPROACH = 0.012              # m, free space between the jaws and the cube when they come down
 BACK_OFF = 0.015              # m, straight back before going up, so the jaws do not drag the cube
 CORRIDOR = 0.05               # m, other cubes stay this far (centre) from the line of the push
@@ -73,7 +74,7 @@ def segment_distance(p, a, b):
     return float(np.linalg.norm(p - a - s * ab))
 
 
-def leg_problem(cube_xy, yaw, goal_xy, others, reach=0.008):
+def leg_problem(cube_xy, yaw, goal_xy, others, reach=REACH):
     """'' when a straight push cube -> goal keeps clear of the other cubes and inside the reach band."""
     p = push_line(cube_xy, yaw, goal_xy, reach)
     for name, xy in others.items():
@@ -168,7 +169,7 @@ class PushPlanner:
         self.reach = HandReach(self.m)
 
     def pose(self, xy, h, yaw, seed=None, lean_max=15.0):
-        r = self.ik.solve(xy, h, yaw, GRIP, 0.5, vertical_weight=20.0, roll_hint=0.0 if seed is None else seed[4],
+        r = self.ik.solve(xy, h, yaw, vertical_weight=20.0, roll_hint=0.0 if seed is None else seed[4],
                           seeds=None if seed is None else [seed])
         if r.pos_err_mm > 2.0 or r.tilt_deg > lean_max or r.close_err_deg > 8.0:
             return None
@@ -181,7 +182,7 @@ class PushPlanner:
         best = None
         for side in (1, -1):              # the jaws are the same turned by 180 deg; the wrist is not
             close = math.atan2(d[1], d[0]) + side * math.pi / 2
-            reach = 0.008
+            reach = REACH
             for _ in range(2):            # where the jaws stand depends on how far they stick out there
                 p = push_line(cube_xy, yaw, goal_xy, reach + extra)
                 q0 = self.pose(p.start, TIP_H, close)
@@ -294,9 +295,9 @@ def main():
         q = np.asarray(motion.q_arm())
         if planner.m.lowest(q, motion.grip())[1] >= TRAVEL_MIN:
             return
-        up = planner.pose((planner.m.tip(q) + planner.m.gap_offset(q, GRIP))[:2], OVER_H,
+        up = planner.pose(planner.m.tip(q)[:2], OVER_H,
                           math.atan2(*planner.ik.close_dir(q)[:2][::-1]), q, 30.0)
-        if up is None or motion.grip() > math.radians(6.0):
+        if up is None or motion.grip() > GRIP + math.radians(6.0):
             raise PushError("the hand is down at the table: go to LOOK first")
         go([up], 0.5, settle=False)
 
@@ -367,7 +368,7 @@ def main():
             return push, took, worst[0], False
         # stopped on the way: the same way out, from where the jaws are
         q = np.asarray(motion.q_arm())
-        at = push.start + push.d * float(np.clip((planner.m.tip(q) + planner.m.gap_offset(q, GRIP))[:2] @ push.d - push.start @ push.d, 0, length))
+        at = push.start + push.d * float(np.clip(planner.m.tip(q)[:2] @ push.d - push.start @ push.d, 0, length))
         close = math.atan2(*planner.ik.close_dir(q)[:2][::-1])
         back = planner.pose(at - push.d * BACK_OFF, TIP_H, close, q)
         up = planner.pose(at - push.d * BACK_OFF, OVER_H, close, q)

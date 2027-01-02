@@ -53,18 +53,18 @@ def test_plans_every_direction_above_the_table_and_smooth(planner, a, g):
         assert planner.ik.tilt_deg(q) < 15
         assert abs(planner.ik.close_dir(q)[:2] @ d) < 0.15
     last = line[-1]
-    centre = (planner.m.tip(last) + planner.m.gap_offset(last, P.GRIP))[:2]
+    centre = planner.m.tip(last)[:2]
     front = centre + d * planner.reach(last, P.GRIP, d, centre)
     assert np.linalg.norm(front + d * P.EDGE / 2 - np.array(g)) < 0.004       # the cube's near face, on the goal
 
 
 def test_jaw_gap_is_narrower_than_the_cube(planner):
-    fixed_inner, tip = 0.009, np.linalg.norm(planner.m.jaw_point({"gripper": P.GRIP}) - planner.m.T_hand_tip[:3, 3])
-    assert tip - fixed_inner < P.EDGE * 0.7
+    right, left = planner.m.finger_points(P.GRIP)
+    assert 0.015 < np.linalg.norm(left - right) < P.EDGE * 0.7
 
 
 def test_no_joint_races_when_the_arm_is_almost_straight(planner):
-    p = planner.plan(np.array([0.27, 0.08]), -0.4, np.array([0.18, 0.05]))
+    p = planner.plan(np.array([0.265, 0.08]), -0.4, np.array([0.18, 0.05]))
     q = [p["down"]] + p["line"]
     step = np.linalg.norm(p["push"].end - p["push"].start) / len(p["line"])
     t = np.array([0.0] + P.push_times(q, 0.06, step))

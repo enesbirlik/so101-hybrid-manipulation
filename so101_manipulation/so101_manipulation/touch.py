@@ -69,7 +69,7 @@ def descent(planner, model, xy, start_h, end_h, grip, step=0.004):
     """Joint poses straight down over xy, jaws vertical; heights are the hand's lowest point's."""
     poses, prev = [], None
     for h in np.arange(start_h, end_h - 1e-6, -step):
-        r = planner.solve(np.asarray(xy, float), float(h), None, grip, 0.5, vertical_weight=1.0,
+        r = planner.solve(np.asarray(xy, float), float(h), None, vertical_weight=1.0,
                           roll_hint=0.0 if prev is None else prev[4], seeds=None if prev is None else [prev],
                           roll_weight=0.05)
         if r.pos_err_mm > 3.0 or r.tilt_deg > 25.0:

@@ -3,10 +3,9 @@
 Ported from the 2026-11-21 session scripts (autograb.py, grasp_ik.py, vgrasp.py) that grasped a
 toy 3/3 times on the real arm, and adapted to cubes:
 
-- gripper_frame_link is the FIXED jaw tip. At 30 deg open the middle of the jaw gap is ~3 cm to
-  the side of it, so the IK places the point `gap_fraction` of the way from the fixed to the
-  moving jaw tip over the cube centre (0.5 = the gap midpoint), and the fixed tip at the grasp
-  height. This replaces autograb's iterated `fixed_tip_target` by one residual.
+- Parallel gripper: both fingers slide the same way in and out, so gripper_frame_link (the tool
+  point) is the middle of the gap at every opening. The IK puts it over the cube centre at the
+  grasp height, and closing centres the cube instead of pushing it to one side.
 - The jaws close along one face normal. A cube looks the same every 90 deg about the vertical,
   so there are 4 closing directions (yaw + k * 90 deg). Each needs a different wrist_roll; the
   ones beyond +-roll_limit (90 deg: the camera cable tore at -124 deg) are dropped, the rest are
@@ -25,7 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import least_squares
 
-from .kinematics import ARM, JOINT_LIMITS, ArmModel, quaternion_matrix, transform
+from .kinematics import ARM, FINGERS, JOINT_LIMITS, ArmModel, quaternion_matrix, transform
 
 DOWN = np.array([0.0, 0.0, -1.0])
 WEIGHT_VERTICAL = 400.0     # residual per unit of (approach - down): ~7 mm per degree
@@ -51,9 +50,11 @@ def fold_quarter(a: float) -> float:
 
 @dataclass
 class GripperModel:
-    """Jaw gap vs gripper angle, measured 2026-11-21 (<= 30 deg): gap = zero + per_deg * angle."""
-    gap_zero_mm: float = 13.0
-    gap_per_deg_mm: float = 1.35
+    """Jaw gap vs gripper angle: gap = zero + per_deg * angle, linear over the whole range (pinion radius
+    13.5 mm). zero = -3: between the 1.5 mm ribs of the fingers (from 13.5 mm above the tips), which an
+    object meets first; the flat finger tips are 3 mm wider. By design, NOT measured yet."""
+    gap_zero_mm: float = -3.0
+    gap_per_deg_mm: float = 0.4712
 
     def gap_mm(self, angle_deg: float) -> float:
         return self.gap_zero_mm + self.gap_per_deg_mm * angle_deg
@@ -88,7 +89,7 @@ class GraspPlan:
     grasp_h: float
     hover: IKResult
     descent: list = field(default_factory=list)     # IKResults from below the hover down to the grasp
-    heights: list = field(default_factory=list)     # fixed jaw tip above the table, per descent point
+    heights: list = field(default_factory=list)     # finger tips above the table, per descent point
     tilted: bool = False
     # explicit tilt sweep (plan_tilted / plan_place_held); lean 0 / line None = the vertical planner
     lean: float = 0.0                 # signed jaw lean [rad] in the arm's vertical plane, + = tips away from the base
@@ -197,8 +198,8 @@ class GraspPlanner:
     def roll_map(self):
         """(offset, slope): closing yaw ~= pan + offset + slope * roll for vertical jaws."""
         if self._roll_map is None:
-            r0 = self.solve(np.array([0.22, 0.0]), 0.03, None, 0.0, roll_hint=0.0, fix_roll=0.0)
-            r1 = self.solve(np.array([0.22, 0.0]), 0.03, None, 0.0, roll_hint=0.3, fix_roll=0.3)
+            r0 = self.solve(np.array([0.22, 0.0]), 0.03, None, roll_hint=0.0, fix_roll=0.0)
+            r1 = self.solve(np.array([0.22, 0.0]), 0.03, None, roll_hint=0.3, fix_roll=0.3)
             y0, y1 = self.close_yaw(r0.q), self.close_yaw(r1.q)
             slope = 1.0 if wrap(y1 - y0) > 0 else -1.0
             self._roll_map = (wrap(y0 - r0.q[0]), slope)
@@ -218,18 +219,16 @@ class GraspPlanner:
         z = self.m.hand(q_arm)[:3, 2]
         return math.degrees(math.acos(float(np.clip(z[2], -1, 1))))   # approach = -z of gripper_link
 
-    def solve(self, target_xy, tip_h, close_yaw, grip, fraction=0.5, vertical_weight=WEIGHT_VERTICAL,
-              roll_hint=0.0, seeds=None, fix_roll=None, roll_weight=0.0, fix_lift=None) -> IKResult:
-        """Joint angles with the gap point (`fraction` from the fixed to the moving jaw tip at gripper
-        angle `grip`) over target_xy, the fixed tip `tip_h` above the table, the jaws as vertical as
-        `vertical_weight` asks, and closing along `close_yaw` (None: free, roll pulled to roll_hint
-        by `roll_weight`)."""
+    def solve(self, target_xy, tip_h, close_yaw, vertical_weight=WEIGHT_VERTICAL, roll_hint=0.0, seeds=None,
+              fix_roll=None, roll_weight=0.0, fix_lift=None) -> IKResult:
+        """Joint angles with the point between the finger tips over target_xy, `tip_h` above the table, the
+        jaws as vertical as `vertical_weight` asks, and closing along `close_yaw` (None: free, roll
+        pulled to roll_hint by `roll_weight`)."""
         m = self.m
         target_xy = np.asarray(target_xy, float)
         z_t = m.table_z + tip_h
         cdir = None if close_yaw is None else np.array([math.cos(close_yaw), math.sin(close_yaw), 0.0])
         T_tip = m.T_hand_tip[:3, 3]
-        jaw = m.jaw_point({"gripper": grip})
         lo, hi = self.lo.copy(), self.hi.copy()
         if fix_roll is not None:
             lo[4], hi[4] = fix_roll - 1e-4, fix_roll + 1e-4
@@ -239,10 +238,8 @@ class GraspPlanner:
         def res(x):
             Th = m.hand(x)
             R, t = Th[:3, :3], Th[:3, 3]
-            fixed = R @ T_tip + t
-            moving = R @ jaw + t
-            gap = fixed + fraction * (moving - fixed)
-            r = [(gap[0] - target_xy[0]) * 1000, (gap[1] - target_xy[1]) * 1000, (fixed[2] - z_t) * 1000]
+            tip = R @ T_tip + t
+            r = [(tip[0] - target_xy[0]) * 1000, (tip[1] - target_xy[1]) * 1000, (tip[2] - z_t) * 1000]
             r += list((-R[:, 2] - DOWN) * vertical_weight)
             if cdir is not None:
                 c = R @ m.close_dir_local
@@ -293,7 +290,7 @@ class GraspPlanner:
     # --- whole grasps ---------------------------------------------------------------------
 
     def plan_vertical(self, centre_xy, close_yaws, grip, hover_heights, grasp_h, step=0.01,
-                      fraction=0.5, cube_yaw=0.0, prefer_roll=None, tilted=False, accept=None):
+                      cube_yaw=0.0, prefer_roll=None, tilted=False, accept=None):
         """Best GraspPlan over the closing options, or (None, reasons). `accept(plan)` -> (ok, why)
         drops plans the caller cannot use (other cubes in the way of the jaws)."""
         centre_xy = np.asarray(centre_xy, float)
@@ -308,7 +305,7 @@ class GraspPlanner:
             hint = float(np.clip(hint, -self.roll_limit, self.roll_limit))
             plan, why = None, ""
             for hh in hover_heights:
-                r = self.check(self.solve(centre_xy, hh, cy, grip, fraction, wv, roll_hint=hint,
+                r = self.check(self.solve(centre_xy, hh, cy, wv, roll_hint=hint,
                                           roll_weight=0.05 if cy is None else 0.0), grip, tilted)
                 if not r.ok:
                     why = f"hover {hh * 100:.1f} cm: {r.why}"
@@ -318,7 +315,7 @@ class GraspPlanner:
                     heights.append(grasp_h)
                 steps_, prev, bad = [], r, None
                 for h in heights:
-                    s = self.check(self.solve(centre_xy, h, cy, grip, fraction, wv, roll_hint=prev.roll,
+                    s = self.check(self.solve(centre_xy, h, cy, wv, roll_hint=prev.roll,
                                               seeds=[prev.q], roll_weight=0.05 if cy is None else 0.0), grip, tilted)
                     if s.ok and abs(s.roll - prev.roll) > math.radians(10):
                         s.ok, s.why = False, "wrist_roll jumps on the way down"
@@ -332,7 +329,7 @@ class GraspPlanner:
                     continue
                 frozen = None
                 if self.freeze_lift_tilt_deg > 0 and not tilted:
-                    frozen = self.freeze_lift(centre_xy, cy, grip, fraction, [hh] + heights, steps_[-1])
+                    frozen = self.freeze_lift(centre_xy, cy, grip, [hh] + heights, steps_[-1])
                 plan = GraspPlan(centre_xy=centre_xy, cube_yaw=cube_yaw, close_yaw=cy if cy is not None else self.close_yaw(r.q),
                                  hover_h=hh, grasp_h=grasp_h, hover=r, descent=steps_, heights=heights, tilted=tilted)
                 if frozen is not None:
@@ -356,8 +353,8 @@ class GraspPlanner:
             return s
         return min(plans, key=score), reasons
 
-    def plan_cube(self, centre_xy, cube_yaw, grip, hover_h=0.07, hover_min_h=0.05, grasp_h=0.011,
-                  step=0.01, fraction=0.5, prefer_roll=None, close_yaws=None, cube_bottom=0.0, edge=0.03,
+    def plan_cube(self, centre_xy, cube_yaw, grip, hover_h=0.065, hover_min_h=0.05, grasp_h=0.006,
+                  step=0.01, prefer_roll=None, close_yaws=None, cube_bottom=0.0, edge=0.03,
                   accept=None):
         """Grasp plan for a cube (centre xy, yaw) or (None, message): vertical jaws if they reach, else
         the smallest jaw lean of the tilt sweep (allow_tilt). Heights are above the table;
@@ -373,7 +370,7 @@ class GraspPlanner:
                 ok, why = inner(plan)
                 dropped[0] += 0 if ok else 1
                 return ok, why
-        plan, reasons = self.plan_vertical(centre_xy, yaws, grip, heights, grasp_h, step, fraction, cube_yaw, prefer_roll,
+        plan, reasons = self.plan_vertical(centre_xy, yaws, grip, heights, grasp_h, step, cube_yaw, prefer_roll,
                                            accept=accept)
         if plan is None and self.allow_tilt:
             # explicit tilt sweep (replaces the weighted "tilted" pass, which preferred missing the
@@ -385,7 +382,7 @@ class GraspPlanner:
                 # get round it (a large lean in reach is not worth the planning time, ~2 s)
                 leans = [L for L in self.lean_angles() if abs(L) <= CLUTTER_MAX_LEAN_DEG + 1e-6]
             plan, more = self.plan_tilted(centre_xy, yaws, grip, travels, grasp_h, cube_bottom, edge, step,
-                                          fraction, cube_yaw, prefer_roll, leans_deg=leans, accept=accept)
+                                          cube_yaw, prefer_roll, leans_deg=leans, accept=accept)
             reasons = [f"vertical: {r}" for r in reasons[:2]] + [f"tilted: {r}" for r in more]
         if plan is None:
             reach = float(np.linalg.norm(centre_xy))
@@ -396,14 +393,14 @@ class GraspPlanner:
             return None, msg
         return plan, ""
 
-    def freeze_lift(self, centre_xy, close_yaw, grip, fraction, heights, grasp: IKResult):
+    def freeze_lift(self, centre_xy, close_yaw, grip, heights, grasp: IKResult):
         """Hover and descent poses (one per height above the grasp, top first) with shoulder_lift at
         the grasp's angle; None if any of them misses the point, leans more than freeze_lift_tilt_deg or
         fails the other checks (the caller keeps the normal descent then)."""
         lift, out, prev = float(grasp.q[1]), [], grasp
         tol = self.vertical_tol_deg
         for h in reversed(heights[:-1]):        # bottom up, each seeded with the pose below
-            s = self.solve(centre_xy, h, close_yaw, grip, fraction, 0.0, roll_hint=prev.roll,
+            s = self.solve(centre_xy, h, close_yaw, 0.0, roll_hint=prev.roll,
                            seeds=[prev.q], fix_lift=lift)
             try:
                 self.vertical_tol_deg = self.freeze_lift_tilt_deg
@@ -416,37 +413,11 @@ class GraspPlanner:
             prev = s
         return out[::-1]
 
-    def backed_retreat(self, plan: GraspPlan, grip, back_m, clear_h, i=None) -> list:
-        """Arm poses up from descent point i after a release, with the jaws drawn `back_m` toward the
-        fixed jaw (away from the cube face it rests on) until the tips are `clear_h` above the table;
-        from there the plan's own retreat (retreat_poses). The fixed jaw stays behind the cube while
-        the moving one opens; rising at once dragged it along that face and pushed the cube ~7 mm
-        forward (2026-12-11, user). Vertical plans only; the plain retreat when anything fails."""
-        i = len(plan.descent) - 1 if i is None else int(i)
-        if back_m <= 0 or plan.line is not None or not plan.descent:
-            return plan.retreat_poses(i)
-        _, fixed, moving = self.m.tips(plan.descent[i].q, grip)
-        u = (fixed - moving)[:2]
-        if np.linalg.norm(u) < 1e-6:
-            return plan.retreat_poses(i)
-        xy = np.asarray(plan.centre_xy, float) + u / np.linalg.norm(u) * back_m
-        poses, prev = [], plan.descent[i]
-        for j in range(i, -1, -1):
-            if j < i and plan.heights[j] >= clear_h:
-                return poses + plan.retreat_poses(j + 1)
-            r = self.check(self.solve(xy, plan.heights[j], plan.close_yaw, grip, 0.5, roll_hint=prev.roll,
-                                      seeds=[prev.q]), grip)
-            if not r.ok or abs(r.roll - prev.roll) > math.radians(10):
-                return plan.retreat_poses(i)
-            poses.append(r.q)
-            prev = r
-        return poses + [plan.hover.q]
-
-    def solve_at(self, plan: GraspPlan, h, grip, fraction=0.5, seed=None) -> IKResult:
+    def solve_at(self, plan: GraspPlan, h, grip, seed=None) -> IKResult:
         """Same grasp as `plan` (closing direction, tilt mode) at another tip height."""
         wv = WEIGHT_TILTED if plan.tilted else WEIGHT_VERTICAL
         seed = plan.hover.q if seed is None else seed
-        return self.check(self.solve(plan.centre_xy, h, plan.close_yaw, grip, fraction, wv, roll_hint=seed[4],
+        return self.check(self.solve(plan.centre_xy, h, plan.close_yaw, wv, roll_hint=seed[4],
                                      seeds=[seed]), grip, plan.tilted)
 
 
@@ -460,10 +431,9 @@ class GraspPlanner:
     # a face normal (one, soft within close_tol_deg because |wrist_roll| <= 90 deg can leave it a
     # degree or two short): five equations for five joints. The smallest lean that works wins.
 
-    def hand_point(self, grip, fraction=0.5) -> np.ndarray:
-        """Gap point (`fraction` from the fixed to the moving jaw tip at gripper angle `grip`) in gripper_link."""
-        tip = self.m.T_hand_tip[:3, 3]
-        return tip + fraction * (self.m.jaw_point({"gripper": grip}) - tip)
+    def hand_point(self) -> np.ndarray:
+        """The grasp point (between the finger tips) in gripper_link."""
+        return self.m.T_hand_tip[:3, 3]
 
     @staticmethod
     def lean_of(R, pan) -> float:
@@ -493,13 +463,16 @@ class GraspPlanner:
         target = np.asarray(target, float)
         point_hand = np.asarray(point_hand, float)
         cdir = None if close_yaw is None else np.array([math.cos(close_yaw), math.sin(close_yaw)])
-        lo, hi = self.lo.copy(), self.hi.copy()
-        if fix_roll is not None:
-            fr = float(np.clip(fix_roll, self.lo[4] + 1e-4, self.hi[4] - 1e-4))   # a roll held at +-90 stays inside
-            lo[4], hi[4] = fr - 1e-4, fr + 1e-4
+        # a fixed roll is no unknown: as one between bounds 2e-4 rad apart the solver crept and stopped mm short
+        fr = None if fix_roll is None else float(np.clip(fix_roll, self.lo[4], self.hi[4]))
+        n = 5 if fr is None else 4
+        lo, hi = self.lo[:n], self.hi[:n]
+
+        def full(x):
+            return x if fr is None else np.append(x, fr)
 
         def res(x):
-            Th = m.hand(x)
+            Th = m.hand(full(x))
             R = Th[:3, :3]
             p = R @ point_hand + Th[:3, 3]
             r = list((p - target) * 1000) + [(self.lean_of(R, self.pan_sign * x[0]) - lean) * 1000]
@@ -510,19 +483,19 @@ class GraspPlanner:
             return r
 
         pan = self.radial_pan(target[:2])
-        roll0 = float(np.clip(roll_hint if fix_roll is None else fix_roll, lo[4] + 1e-3, hi[4] - 1e-3))
+        roll0 = float(np.clip(roll_hint, self.lo[4] + 1e-3, self.hi[4] - 1e-3)) if fr is None else fr
         if seeds is None:
             seeds = [[self.pan_sign * pan, *s, roll0] for s in ARM_SEEDS]
         best = None
         pad = np.minimum(1e-3, (hi - lo) / 4)
         for s in seeds:
-            x0 = np.clip(np.asarray(s, float), lo + pad, hi - pad)
+            x0 = np.clip(np.asarray(s, float)[:n], lo + pad, hi - pad)
             r = least_squares(res, x0, bounds=(lo, hi), x_scale=1.0, max_nfev=150)
             if best is None or r.cost < best.cost:
                 best = r
             if np.linalg.norm(np.asarray(best.fun)[:4]) < 0.5:
                 break       # a seed that already fits: no need for the others
-        q = best.x
+        q = full(best.x)
         R = m.hand(q)[:3, :3]
         p = R @ point_hand + m.hand(q)[:3, 3]
         c = R @ m.close_dir_local
@@ -589,22 +562,21 @@ class GraspPlanner:
         return float(self.m.tip(q)[2] - self.m.table_z)
 
     def plan_tilted(self, centre_xy, close_yaws, grip, travels, grasp_h, cube_bottom=0.0, edge=0.03, step=0.01,
-                    fraction=0.5, cube_yaw=0.0, prefer_roll=None, leans_deg=None, accept=None):
+                    cube_yaw=0.0, prefer_roll=None, leans_deg=None, accept=None):
         """Smallest-lean grasp of the tilt sweep, or (None, reasons).
 
-        Grasp point: the gap point sits on the jaw axis through the cube centre at mid-height, `d`
-        beyond it, with `d` chosen so that vertical jaws would put it exactly where the vertical
-        planner does (fixed tip at grasp_h); leaning jaws thus keep the pads centred on the cube's
+        Grasp point: the point between the tips sits on the jaw axis through the cube centre at mid-height,
+        `d` beyond it, with `d` chosen so that vertical jaws would put it exactly where the vertical
+        planner does (at grasp_h); leaning jaws thus keep the pads centred on the cube's
         mid-height. If the lowest point of the hand is below min_clearance there, the grasp point
         rises in 2 mm steps (at most TILT_MAX_RAISE). Hover: `travel` back along the jaw axis (the
         first of `travels` that works); the descent follows that line. Exit (lift): straight up
         from the hover by the height the leaning line gave away, + 2 cm."""
         centre_xy = np.asarray(centre_xy, float)
         pan = self.radial_pan(centre_xy)
-        ph = self.hand_point(grip, fraction)
-        gz = float(ph[2] - self.m.T_hand_tip[2, 3])      # gap point vs fixed tip along the hand z (vertical jaws)
+        ph = self.hand_point()
         pivot_h = cube_bottom + edge / 2
-        d = max(0.0, pivot_h - (grasp_h + gz))
+        d = max(0.0, pivot_h - grasp_h)
         z0 = self.m.table_z
         leans = self.lean_angles() if leans_deg is None else list(leans_deg)
         reasons, last_q = [], {}
@@ -876,7 +848,7 @@ def load_fisheye(path) -> FisheyeCamera:
 
 # the work area the overview has to cover: cube centres 15-30 cm out, +-15 cm to the side
 WORK_AREA = ((0.15, 0.30), (-0.15, 0.15))
-JAW_LINKS = ("gripper_link", "moving_jaw_so101_v1_link")
+JAW_LINKS = ("gripper_link", *FINGERS)
 
 
 def camera_pose(model: ArmModel, T_gc: np.ndarray, q_arm) -> np.ndarray:
@@ -890,7 +862,7 @@ def visible(model: ArmModel, T_gc: np.ndarray, cam: FisheyeCamera, q_arm, grip, 
     seen by the wrist camera at arm pose q_arm, gripper angle `grip` [rad]:
 
     - inside the image (with `margin_px`) and less than max_off_axis_deg off the optical axis,
-    - not behind the jaws (projected convex hulls of gripper_link and the moving jaw: a slight
+    - not behind the jaws (projected convex hulls of gripper_link and the fingers: a slight
       over-estimate of what they hide),
     - the top marker (`marker_m`) at least `min_marker_px` wide at the calibration size (1280 px;
       the detector runs at half of it, so 30 -> 15 px) and seen at a view cosine >= min_view_cos.
