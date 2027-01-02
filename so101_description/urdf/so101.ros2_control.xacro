@@ -11,8 +11,9 @@
   <xacro:property name="joint_gains" value="${dict(shoulder_lift=dict(p=24), elbow_flex=dict(p=32), wrist_flex=dict(p=32))}"/>
   <!-- Servo torque limit per joint, 0.1 % units (integer 0..1000), written on activation; also the ceiling for the
        runtime gripper/torque_limit command. A joint left out gets the hardware-level <param> if any, else 1000.
-       Example: dict(gripper=500). Only used with the real hardware. -->
-  <xacro:property name="joint_torque_limits" value="${dict()}"/>
+       Only used with the real hardware. gripper 250: the printed parallel gripper is made for 30 N per finger, by
+       calculation ~27 % (a stall at 100 % would be ~109 N); 20 % closed it fully on 2027-01-01. -->
+  <xacro:property name="joint_torque_limits" value="${dict(gripper=250)}"/>
   <!-- Friction pre-compensation (so101_hardware/include/so101_hardware/friction_offset.hpp): the goal leads
        the command in the direction of motion by friction_fraction x the breakaway, base_ticks - k x gravity
        moment arm [cm] x direction (k on shoulder_lift / elbow_flex only). Breakaways measured 2026-12-10:

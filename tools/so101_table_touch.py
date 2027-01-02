@@ -41,9 +41,9 @@ DATA_DIR = Path.home() / "so101_data" / "table_touch"
 MESH_DIR = he.URDF.parents[1] / "meshes"
 
 # Links that are checked against the table. A touch only counts on the hand links.
-URDF_LINKS = ["upper_arm_link", "lower_arm_link", "wrist_link", "gripper_link", "moving_jaw_so101_v1_link"]
+URDF_LINKS = ["upper_arm_link", "lower_arm_link", "wrist_link", "gripper_link", "pg_finger_left_link", "pg_finger_right_link"]
 CAMERA_LINKS = ["wrist_camera_mount_link", "wrist_camera_link"]
-HAND_LINKS = {"wrist_link", "gripper_link", "moving_jaw_so101_v1_link"} | set(CAMERA_LINKS)
+HAND_LINKS = {"wrist_link", "gripper_link", "pg_finger_left_link", "pg_finger_right_link"} | set(CAMERA_LINKS)
 
 # probe
 SAMPLE_DEG = {"shoulder_pan": (-30, 30), "shoulder_lift": (-60, 30), "elbow_flex": (-40, 85),

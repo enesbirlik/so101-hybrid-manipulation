@@ -54,7 +54,7 @@ The xacro also takes:
 
 ## Joints
 
-Five revolute arm joints and one revolute gripper joint. Joint names follow the LeRobot convention. Limits below are copied from the upstream URDF.
+Five revolute arm joints and one revolute gripper joint, the pinion of a parallel rack-and-pinion gripper (own design, 2027-01-01). Joint names follow the LeRobot convention. The arm's limits below are copied from the upstream URDF.
 
 | # | Joint | Parent → child link | Lower [rad] | Upper [rad] | Lower [°] | Upper [°] |
 |---|---|---|---|---|---|---|
@@ -63,11 +63,13 @@ Five revolute arm joints and one revolute gripper joint. Joint names follow the 
 | 3 | `elbow_flex` | `upper_arm_link` → `lower_arm_link` | −1.69 | 1.69 | −96.8 | 96.8 |
 | 4 | `wrist_flex` | `lower_arm_link` → `wrist_link` | −1.65806 | 1.65806 | −95.0 | 95.0 |
 | 5 | `wrist_roll` | `wrist_link` → `gripper_link` | −2.74385 | 2.84121 | −157.2 | 162.8 |
-| 6 | `gripper` | `gripper_link` → `moving_jaw_so101_v1_link` | −0.174533 | 1.74533 | −10.0 | 100.0 |
+| 6 | `gripper` | `gripper_link` → `pg_pinion_link` | −0.0429 | 2.362 | −2.5 | 135.3 |
+
+`pg_finger_right_joint` and `pg_finger_left_joint` are prismatic and mimic `gripper` with 0.0135 m/rad (the pinion's radius): 0° = closed, 135.3° = 64 mm between the finger tips.
 
 All joints use `effort="10"` and `velocity="10"` in the upstream file. These are **placeholder values**, not measured ST3215 limits.
 
-Fixed frames: `gripper_frame_link` (tool point on `gripper_link`), plus `wrist_camera_mount_link` → `wrist_camera_link` when the camera is enabled.
+Fixed frames: `gripper_frame_link` (tool point: the middle between the finger tips), plus `wrist_camera_mount_link` → `wrist_camera_link` when the camera is enabled.
 
 **Zero convention ("new calibration"):** each joint's zero is the **middle of its range**, matching current LeRobot calibration. (The older "old calibration" convention put zero at the fully extended horizontal pose.)
 

@@ -180,7 +180,8 @@ def load_chain(path, base, tool, cad=False):
     chain, link = [], tool
     while link != base:
         j = by_child[link]
-        axis = None if j.get("type") == "fixed" else np.array([float(v) for v in j.find("axis").get("xyz").split()])
+        # the fingers slide along the jaw opening: taken as closed, they keep their height over the table
+        axis = None if j.get("type") in ("fixed", "prismatic") else np.array([float(v) for v in j.find("axis").get("xyz").split()])
         if j.get("name") in kinematics:
             o = kinematics[j.get("name")]
             o = o["cad"] if cad else o

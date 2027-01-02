@@ -28,8 +28,9 @@ def deg(rad):
 
 
 def urdf_joints():
+    """The driven joints: the gripper's finger joints only follow it (mimic)."""
     root = ET.parse(REPO / URDF).getroot()
-    return [j for j in root.iter("joint") if j.get("type") not in (None, "fixed")]
+    return [j for j in root.iter("joint") if j.get("type") not in (None, "fixed") and j.find("mimic") is None]
 
 
 def urdf_limits():
