@@ -255,6 +255,10 @@ CallbackReturn SO101Hardware::on_activate(const rclcpp_lifecycle::State &)
         set_state(j.name + "/i_coefficient", static_cast<double>(gains_[i].i));
       }
       bus_->write_u8(j.id, TORQUE_ENABLE, 1);
+      // Again with the torque on: the servo ignores a 0 (no limit) written with the torque off and keeps the
+      // last profile a tool used, while the registers read 0 (gripper held at 13 deg/s, 2027-01-02).
+      bus_->write_u8(j.id, ACCELERATION, static_cast<uint8_t>(acceleration_));
+      bus_->write_u16(j.id, GOAL_SPEED, static_cast<uint16_t>(goal_speed_));
     }
   } catch (const FeetechError & e) {
     RCLCPP_FATAL(LOGGER, "%s", e.what());
