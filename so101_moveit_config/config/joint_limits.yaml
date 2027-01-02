@@ -2,7 +2,8 @@
 # so101_bringup/config/so101_calibration.yaml with a 3 deg margin. Exceptions:
 # - elbow_flex max 1.62 rad (92.8 deg): the folded rest reads up to 92.3 deg on its stop, and a
 #   start state outside the limits is rejected.
-# - gripper keeps the URDF minimum (-10 deg, the closed stop) so it can squeeze.
+# - gripper: the URDF limits (parallel gripper): a little squeeze past closed, and open to 64 mm, short of
+#   the 70 mm where the racks leave the pinion.
 # Velocity 3 rad/s, acceleration 8 rad/s^2 (the servos do about 4.7 rad/s unloaded). At 2 and 4
 # with 0.1-0.3 scaling, moves took 8-12 s and crept in small steps: commands advanced
 # less than the servos' deadband per cycle (2026-11-06).
@@ -52,9 +53,9 @@ joint_limits:
     max_acceleration: 8.0
   gripper:
     has_position_limits: true
-    min_position: -0.174533
-    max_position: 1.74533
+    min_position: -0.0429
+    max_position: 2.362
     has_velocity_limits: true
-    max_velocity: 3.0
+    max_velocity: 1.2       # the servo is slower at the printed gripper's 25 % torque ceiling (estimate: ~1.1 rad/s)
     has_acceleration_limits: true
-    max_acceleration: 8.0
+    max_acceleration: 4.0

@@ -85,7 +85,17 @@ Visualization Manager:
             Show Axes: false
             Show Trail: false
             Value: true
-          moving_jaw_so101_v1_link:
+          pg_finger_left_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+            Value: true
+          pg_finger_right_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+            Value: true
+          pg_pinion_link:
             Alpha: 1
             Show Axes: false
             Show Trail: false
@@ -185,7 +195,17 @@ Visualization Manager:
             Show Axes: false
             Show Trail: false
             Value: true
-          moving_jaw_so101_v1_link:
+          pg_finger_left_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+            Value: true
+          pg_finger_right_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+            Value: true
+          pg_pinion_link:
             Alpha: 1
             Show Axes: false
             Show Trail: false

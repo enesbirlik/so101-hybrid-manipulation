@@ -69,7 +69,7 @@ PARAMS = {
     "search_pans_deg": ([0.0, -25.0, 25.0, -45.0, 45.0], "pan angles of the search views"),
     "search_initial_wait_s": (1.0, "first look for the cube where the arm is, this long"),
     "search_view_wait_s": (2.0, "wait for a stable cube at each view pose"),
-    "search_gripper_deg": (12.0, "jaws nearly shut while searching (they hide less of the image); clamped to the floor"),
+    "search_gripper_deg": (68.0, "jaws nearly shut while searching (they hide less of the image); clamped to the floor"),
     "search_fresh_s": (1.0, "a stable estimate with obs_min_fresh observations from the last this many s skips the search"),
     "search_empty_frames": (6, "leave a view early once this many processed frames (/cubes/detections) after the "
                                "settle did not show the cube; 0 = always wait search_view_wait_s"),
@@ -81,24 +81,22 @@ PARAMS = {
     "overview_wait_s": (3.0, "overview: wait at most this long per pose for fresh frames and stable tracks"),
     "overview_min_frames": (8, "overview: processed frames to see after the arm stopped"),
     # grasp geometry
-    "open_deg": (30.0, "gripper opening for the approach (~53 mm gap)"),
-    "grasp_tip_height": (0.011, "fixed jaw tip above the cube's bottom at the grasp (at most grasp_tip_frac x the "
+    "open_deg": (119.0, "gripper opening for the approach (~53 mm gap)"),
+    "grasp_tip_height": (0.006, "finger tips above the cube's bottom at the grasp; the ribs start 13.5 mm above the tips: at 11 mm they "
+                                " held only the top 5 mm of a 30 mm cube, at 6 mm 10 mm of it, with the table clearance of the old jaws (~5 mm) (at most grasp_tip_frac x the "
                                 "cube's height)"),
     "grasp_tip_frac": (0.45, "grasp tip at most this fraction of the cube's measured height above its bottom (cubes < 24 mm "
                               "only; lower tips push vertical jaws into the table clearance)"),
-    "hover_height": (0.07, "fixed jaw tip above the cube's bottom at the hover (+ the cube's height over "
+    "hover_height": (0.065, "finger tips above the cube's bottom at the hover (+ the cube's height over "
                            "cube_edge_mm for taller cubes)"),
     "retreat_clear_m": (0.02, "after a release the jaw tips rise this far over the released cube's top"),
-    "retreat_wide_open_deg": (50.0, "...else the jaws open this wide and lean a little to rise off the cube"),
-    "retreat_max_back_m": (0.08, "...drawing back toward the base by up to this when straight up is out of reach"),
+    "retreat_wide_open_deg": (130.0, "...else the jaws open this wide and lean a little to rise off the cube"),
     "stack_snap_m": (0.012, "stacking: nominal-size cubes: the lower cube's top snaps to a whole cube level when "
                             "this close; other sizes: a lower cube whose bottom is this close to the table has "
                             "its top at its measured height (or the top this node placed it at)"),
     "stack_min_rise_m": (0.01, "stacking: the lowest hover above the release height (vertical reach ends ~9 cm up)"),
     "hover_min_height": (0.05, "lowest hover tried when the hover is out of reach"),
     "descend_step": (0.01, "height step of the descent"),
-    "gap_fraction": (0.5, "where the cube centre goes between the fixed (0) and moving (1) jaw tip; "
-                          "0.5 = gap midpoint"),
     "allow_tilt": (True, "allow a tilted approach (<= max_tilt_deg) where vertical jaws do not reach"),
     "max_tilt_deg": (45.0, "largest jaw lean of the tilt sweep (far cubes lean out, near cubes lean in)"),
     "tilt_step_deg": (5.0, "lean step of the tilt sweep; the smallest lean that works is used"),
@@ -141,29 +139,32 @@ PARAMS = {
     "contact_zone_m": (0.035, "the last part of the descent (tip within this of its goal) runs with the tight contact threshold"),
     "descend_lag_samples": (15, "controller states averaged after each step"),
     # soft grasp (gripper)
-    "close_speed_deg_s": (6.0, "closing ramp speed inside the contact window (and close_slow_lead_deg above it)"),
-    "close_fast_speed_deg_s": (20.0, "closing speed above the contact window + close_slow_lead_deg (no contact can "
+    "close_speed_deg_s": (15.0, "closing ramp speed inside the contact window (and close_slow_lead_deg above it)"),
+    "close_fast_speed_deg_s": (25.0, "closing speed above the contact window + close_slow_lead_deg (no contact can "
                                      "count there); <= close_speed_deg_s: one slow ramp from open"),
-    "close_slow_lead_deg": (3.5, "the slow part starts this far above the window (the contact baseline warms up)"),
+    "close_slow_lead_deg": (8.0, "the slow part starts this far above the window (the contact baseline warms up)"),
     "open_during_approach": (True, "open the jaws during the move to the hover (the path is checked for closed, "
                                    "half-open and open jaws) instead of before it"),
-    "open_speed_deg_s": (40.0, "opening speed (release, abort)"),
+    "open_speed_deg_s": (25.0, "opening speed (release, abort); the lowered torque limit allows ~29 deg/s "
+                               "(grip_sense.top_speed_deg_s)"),
     "contact_lag_deg": (1.0, "contact when measured - commanded (= -(controller lag), positive when blocked) is this "
                                 "far above its free-closing baseline"),
     "contact_samples": (3, "consecutive samples over the threshold"),
     "contact_load_pct": (0.0, "|load - baseline| that also counts as contact; 0 = off"),
     "squeeze_deg": (1.5, "hold target = contact angle - this, never below the floor"),
     "squeeze_mm": (1.5, "HARD FLOOR: no gripper command below the angle of a gap of (the cube's width between "
-                        "the jaws) - this (30 mm -> ~11.5 deg); the closing ramp ends there"),
-    "contact_window_deg": (5.0, "contact must lie within expected +- this, else abort"),
-    "gap_zero_mm": (13.0, "jaw gap at 0 deg"),
-    "gap_per_deg_mm": (1.35, "jaw gap per degree (<= 30 deg)"),
-    "empty_deadband_deg": (0.56, "empty jaws stop this far above the command (servo deadband; real arm: "
+                        "the jaws) - this (30 mm -> ~66.9 deg); the closing ramp ends there"),
+    "contact_window_deg": (14.0, "contact must lie within expected +- this, else abort"),
+    "gap_zero_mm": (-3.0, "jaw gap at 0 deg between the finger ribs (1.5 mm each, from 13.5 mm above the tips); the "
+                          "flat tips are 3 mm wider"),
+    "gap_per_deg_mm": (0.4712, "jaw gap per degree (both fingers, pinion radius 13.5 mm), linear; by design, not "
+                               "measured yet"),
+    "empty_deadband_deg": (0.56, "empty jaws stop this far above the command (servo deadband; old jaws: "
                                  "command 11.48 -> 12.04 deg)"),
     "held_angle_margin_deg": (0.25, "held: measured > command + empty_deadband_deg + this"),
     "empty_angle_tol_deg": (0.15, "empty: measured <= command + empty_deadband_deg + this (and low current)"),
-    "held_current_ma": (12.0, "held: or the gripper current at/above this (real arm: 13-20 mA with the cube, 6 empty)"),
-    "empty_current_ma": (10.0, "empty: current below this"),
+    "held_current_ma": (22.0, "held: or the gripper current at/above this (real arm: 7-12 mA empty; finger on finger 20 mA at 7 % load, 30 at 9 %)"),
+    "empty_current_ma": (16.0, "empty: current below this"),
     "current_window_s": (0.3, "the current is averaged over this"),
     "drop_confirm_s": (0.25, "a held cube counts as dropped after the jaws read empty for this long"),
     "grip_settle_s": (0.4, "wait after the close before judging the grip"),
@@ -171,8 +172,8 @@ PARAMS = {
     "grasp_retries": (1, "retries after a contact outside the window"),
     "size_uncertainty_mm": (0.0, "paper profile: vision size error, widens the contact window (ArUco: nominal edge)"),
     "approach_side_mm": (11.5, "approach opening >= the angle of a gap of (cube width + 2 x this), at least open_deg"),
-    "gripper_max_open_deg": (55.0, "largest approach opening (gap model extrapolated above 30 deg: the real gap is "
-                                   "a little wider up to ~55 deg)"),
+    "gripper_max_open_deg": (130.0, "largest approach opening (58 mm gap): the racks run off the pinion at 148 deg and "
+                                    "nothing stops them there"),
     "width_mismatch_mm": (6.0, "warn when the width measured at the contact differs from the vision width by more"),
     # grip profiles
     "grip_profile": ("paper", "'paper' (soft: gripper_torque_limit, squeeze_*, close_speed_deg_s) or 'wood' "
@@ -180,16 +181,17 @@ PARAMS = {
     "wood_hold_freeze_mm": (15.0, "wood: while a cube is held, no new cubes enter the memory and known ones move at most this "
                                   "(the held cube shows up as phantom boxes on the table)"),
     "wood_auto_id_min": (10, "cube ids >= this always use the wood profile (wood detector ids); <= 0 = off"),
-    "wood_gripper_torque_limit": (300.0, "wood: gripper torque limit during the grasp, 0.1 % units (30 %)"),
-    "wood_squeeze_deg": (4.0, "wood: hold target = contact angle - this (never below the floor)"),
+    "wood_gripper_torque_limit": (180.0, "wood: gripper torque limit during the grasp, 0.1 % units (18 %); the printed gripper is "
+                                         "made for at most ~27 %"),
+    "wood_squeeze_deg": (3.0, "wood: hold target = contact angle - this (never below the floor)"),
     "wood_squeeze_mm": (4.0, "wood: floor = angle of (width - this - wood_size_uncertainty_mm); together capped at 10 mm (soft_grasp.MAX_SQUEEZE_MM)"),
-    "wood_close_speed_deg_s": (16.0, "wood: closing speed inside the contact window (16: contact widths 29.6-30.9 mm for a 30 mm cube, same as at 8) (2026-12-11)"),
+    "wood_close_speed_deg_s": (25.0, "wood: closing speed inside the contact window"),
     "wood_size_uncertainty_mm": (6.0, "wood: vision size error (overview pose, synthetic: up to 5.8 mm), widens the contact window and lowers the floor"),
     "sim_contact_deg": (NAN, "MOCK ONLY: pretend a cube blocks the jaws at this angle (NaN = off); "
                              "refused unless robot_description uses mock_components"),
-    "gripper_torque_limit": (200.0, "gripper torque limit during the grasp, 0.1 % units (200 = 20 %, holds a "
-                                    "paper cube); <= 0 = do not touch it"),
-    "gripper_torque_restore": (1000.0, "torque limit restored after the gripper opened (clamped by the hardware)"),
+    "gripper_torque_limit": (120.0, "gripper torque limit during the grasp, 0.1 % units (120 = 12 %: at most ~12 N per finger, grip_sense.py); <= 0 = do not touch it"),
+    "gripper_torque_restore": (250.0, "torque limit restored after the gripper opened; must equal the gripper's ceiling in "
+                                      "so101.ros2_control.xacro (the readback is compared)"),
     "torque_limit_topic": ("/gripper_torque_controller/commands", "std_msgs/Float64MultiArray command topic"),
     "torque_limit_timeout_s": (3.0, "abort when the torque_limit readback does not match within this"),
     "torque_limit_required": (True, "abort when the torque limit interface is missing (skipped on mock hardware)"),
@@ -206,8 +208,6 @@ PARAMS = {
     "transit_speed": (0.9, "rad/s, transit"),
     "approach_speed": (0.45, "rad/s, re-targeting at the hover"),
     "descend_speed": (0.4, "rad/s, descent above the contact zone (inside it: x contact_zone_speed_factor)"),
-    "release_back_mm": (4.0, "after a release the jaws back off this far toward the fixed jaw before the hand rises "
-                             "(rising at once pushed the cube ~7 mm forward); 0 = straight up"),
     "lift_speed": (0.45, "rad/s, lift / retreat"),
     "min_move_s": (0.8, "shortest move"),
     "settle_s": (0.3, "pause after each move"),
@@ -222,6 +222,9 @@ class Fail(Exception):
     def __init__(self, phase, message):
         super().__init__(message)
         self.phase, self.message = phase, message
+
+
+RETREAT_ENOUGH_M = 0.008      # finger tips this far over the released cube: nothing left to clear
 
 
 class PickPlaceNode(Node):
@@ -542,8 +545,7 @@ class PickPlaceNode(Node):
     def above_pose(self, q_goal, grip):
         """Tip `via_height` above the goal's tip, jaws as vertical as reachable, same roll."""
         tip = self.model.tip(q_goal)
-        off = self.model.gap_offset(q_goal, grip, self.p.gap_fraction)
-        r = self.planner.solve((tip + off)[:2], self.p.via_height, None, grip, self.p.gap_fraction, WEIGHT_TILTED,
+        r = self.planner.solve(tip[:2], self.p.via_height, None, WEIGHT_TILTED,
                                roll_hint=q_goal[4], roll_weight=0.5)
         return r.q if r.pos_err_mm < 10 else None
 
@@ -818,7 +820,7 @@ class PickPlaceNode(Node):
             res = None
             for yaws in ([narrow] if narrow else []) + [None]:
                 res = self.planner.plan_cube(est.centre[:2], est.yaw, math.radians(open_deg), hover_h, hover_min_h,
-                                             grasp_h, p.descend_step, p.gap_fraction, prefer_roll=prefer_roll,
+                                             grasp_h, p.descend_step, prefer_roll=prefer_roll,
                                              close_yaws=yaws, cube_bottom=base, edge=float(size[2]), accept=accept)
                 if res[0] is not None:
                     break
@@ -924,30 +926,28 @@ class PickPlaceNode(Node):
                                     move_s=p.trim_move_s, settle_s=p.trim_settle_s)
 
     def clear_released(self, plan, surface, held, open_deg=None):
-        """After a release: get the jaw tips `retreat_clear_m` above the released cube's top. A stack
-        hover can sit only ~1 cm over the release (vertical reach ends ~9 cm up), where the open jaws
-        still straddle the cube; closing them there later carried the top cube off (2026-11-22). Rise
-        straight up if reachable, else rise while drawing back toward the base."""
+        """After a release: get the finger tips above the released cube's top, straight up. A stack hover can sit
+        so low (vertical reach ends ~9 cm up) that the open jaws still straddle the cube; closing them
+        there later carried the top cube off (2026-11-22). No sideways move: if the tips already are
+        over the cube the hand stays where it is (it used to draw back 5 cm toward the base to gain 2 mm)."""
         p = self.p
         hsize = np.asarray(held.get("size") if held.get("size") is not None else np.full(3, self.edge), float)
         top = surface + float(hsize[2])                              # released cube's top above the table
         goal_h = top + p.retreat_clear_m
         q_now = np.asarray(self.motion.q_arm())
         h_now = float(self.model.tip(q_now)[2] - self.model.table_z)
-        if h_now >= goal_h:
+        if h_now >= top + RETREAT_ENOUGH_M:
             return
         grip = math.radians(p.open_deg if open_deg is None else open_deg)
         xy0 = np.asarray(plan.centre_xy, float)
-        u = xy0 / max(1e-9, float(np.linalg.norm(xy0)))
-        for d in np.arange(0.0, p.retreat_max_back_m + 1e-6, 0.01):
-            r = self.planner.check(self.planner.solve(xy0 - u * d, goal_h, plan.close_yaw, grip, 0.5,
-                                                      roll_hint=float(q_now[4]), seeds=[q_now]), grip)
+        for h in np.arange(goal_h, top + RETREAT_ENOUGH_M - 1e-6, -0.005):
+            r = self.planner.check(self.planner.solve(xy0, h, plan.close_yaw, roll_hint=float(q_now[4]),
+                                                      seeds=[q_now]), grip)
             if r.ok:
-                self.feedback("retreat", f"clear of the cube: tip {h_now * 100:.1f} -> {goal_h * 100:.1f} cm"
-                                         + (f", {d * 100:.0f} cm back" if d > 0 else ""))
+                self.feedback("retreat", f"clear of the cube: tip {h_now * 100:.1f} -> {h * 100:.1f} cm, straight up")
                 self.motion.run("arm", [r.q], p.lift_speed)
                 return
-        # Out of vertical reach (third level): open the jaws wide (the moving jaw swings up and away) and
+        # Out of vertical reach (third level): open the jaws wide (both fingers clear of the cube) and
         # let them lean a little, rising straight up; every jaw tip over the cube may only go up along
         # the joint-space path (how the real arm got off a 3-level stack, 2026-11-22).
         wide = math.radians(p.retreat_wide_open_deg)
@@ -960,7 +960,7 @@ class PickPlaceNode(Node):
             return abs(pt[0] - xy0[0]) < foot and abs(pt[1] - xy0[1]) < foot
         mid = (start[0][:2] + start[1][:2]) / 2
         for h in (goal_h, goal_h - 0.005, goal_h - 0.01):
-            r = self.planner.solve(mid, h, None, wide, 0.5, vertical_weight=15.0, roll_hint=float(q_now[4]),
+            r = self.planner.solve(mid, h, None, vertical_weight=15.0, roll_hint=float(q_now[4]),
                                    seeds=[q_now], roll_weight=0.05)
             q1 = np.asarray(r.q)
             if r.pos_err_mm > 3 or abs(q1[4]) > self.roll_limit or within_limits(q1, self.roll_limit):
@@ -1404,7 +1404,7 @@ class PickPlaceNode(Node):
                 for ys in options:
                     for tilted in ((False, True) if p.allow_tilt else (False,)):
                         pl, more = self.planner.plan_vertical(xy, ys, math.radians(grip), heights, release_h,
-                                                              p.descend_step, 0.5, prefer_roll=self.motion.q_arm()[4],
+                                                              p.descend_step, prefer_roll=self.motion.q_arm()[4],
                                                               tilted=tilted, accept=acc)
                         reasons += more
                         if pl is not None:
@@ -1449,8 +1449,7 @@ class PickPlaceNode(Node):
             self.gripper_to(plan.release_deg, p.open_speed_deg_s)
             self.hook.restore()
             q_rel = plan.descent[i].q
-            tip = self.model.tip(q_rel)
-            centre = tip + self.model.gap_offset(q_rel, math.radians(grip), 0.5)
+            centre = self.model.tip(q_rel)
             if plan.cube_in_hand is not None:
                 Th = self.model.hand(q_rel)
                 centre = Th[:3, :3] @ plan.cube_in_hand + Th[:3, 3]
@@ -1464,10 +1463,8 @@ class PickPlaceNode(Node):
             phase = self.enter("retreat")
             self.feedback("retreat", "up to the hover")
             # one continuous move up, with the bias the descent used
-            # the fixed jaw backs off the cube face before the hand rises (no push on the way up)
-            up = self.planner.backed_retreat(plan, math.radians(plan.release_deg), p.release_back_mm / 1000,
-                                             surface + held_h + 0.005, i)
-            r = self.continuous(up, p.lift_speed, bias=self.arm_bias)
+            # both fingers have left the cube by the same distance: straight up, no sideways back-off
+            r = self.continuous(plan.retreat_poses(i), p.lift_speed, bias=self.arm_bias)
             if not r.ok:
                 raise Fail("retreat", r.error)
             self.clear_released(plan, surface, held, plan.release_deg)

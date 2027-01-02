@@ -34,7 +34,7 @@ $S replay ~/so101_data/teach_check/<time>-poses.yaml --rounds 3 --pause
 
 ## Gripper squeeze
 
-A position-controlled close crushes a paper cube: the servo pushes with all the torque it may use. `gripper_torque_controller` lowers the gripper servo's torque limit at runtime (`[250.0]` on `/gripper_torque_controller/commands` = 25 %, `[1000.0]` restores the configured `torque_limit`; details in `so101_hardware/README.md`).
+A position-controlled close crushes a paper cube: the servo pushes with all the torque it may use. `gripper_torque_controller` lowers the gripper servo's torque limit at runtime (`[150.0]` on `/gripper_torque_controller/commands` = 15 %, `[250.0]` restores the configured `torque_limit`, the ceiling for the printed gripper; details in `so101_hardware/README.md`).
 
 `so101_gripper_squeeze.py` measures what limit and squeeze depth to use. With the object between the open jaws, for each torque limit it:
 1. opens to the start angle (default: expected contact + 6°);
@@ -43,7 +43,7 @@ A position-controlled close crushes a paper cube: the servo pushes with all the 
 4. commands contact −1, −2, −3, −4° (`--depths`), holds each 1.5 s, and records the mean angle, lag, load and current;
 5. opens again.
 
-On exit (also Ctrl+C) it holds the jaw where it is, then restores the torque limit. It goes through the controllers only and never opens the bus. It moves the gripper: run it on the real arm only when you mean to. Jaw model (2026-11-21): gap ≈ 13 mm + 1.35 mm/° × angle, so a 30 mm cube touches at ≈ 12.6°; commands below −10° are clamped by the hardware.
+On exit (also Ctrl+C) it holds the jaw where it is, then restores the torque limit. It goes through the controllers only and never opens the bus. It moves the gripper: run it on the real arm only when you mean to. Jaw model (parallel gripper, from the design, not measured yet): gap ≈ −3 mm + 0.4712 mm/° × angle, so a 30 mm cube touches at ≈ 70°; commands below −2.5° are clamped by the hardware.
 
 ```bash
 S=install/so101_bringup/lib/so101_bringup/so101_gripper_squeeze.py

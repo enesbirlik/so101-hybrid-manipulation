@@ -12,7 +12,7 @@ ROS_DOMAIN_ID=42 (so101_sim/README.md "Run with the stack"). Runs in the LeRobot
 
 The policy is loaded once. Per trial: arm to the LOOK pose with the gripper open (the first frame of every
 sim_v3 demo), the cube (--cube) set to the trial pose (world `cubes` parameter + ~/reset), optionally ~/randomize,
-then the policy runs for --seconds. Cube (/sim/cubes ground truth) and the fixed jaw tip (TF
+then the policy runs for --seconds. Cube (/sim/cubes ground truth) and the tool point (TF
 base_link -> gripper_frame_link) are sampled every tick, and the trial is classified:
 
   success      lifted > 30 mm, then left on the table upright, > 20 mm from its start, inside the place band
@@ -52,7 +52,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..")]          # run_policy.py, and so101_policy from this checkout
 LOOK_ARM = [0.0, -1.298, 0.727, 1.568, -1.48]        # first frame of every sim_v3 demo
-LOOK_GRIP = 0.508                                    # 29 deg, open, as in the demos
+LOOK_GRIP = math.radians(119.0)                      # open
 BAND = ((18.0, 30.0), (-18.0, 4.0))                  # demo starts/targets, cm, with 1 cm slack
 # (label, x cm, y cm, yaw deg, target x cm, target y cm); targets inside the place band, >= 6 cm from the cube
 POSES = [("in", 22.0, -5.0, 10, 27.0, -12.0), ("in", 25.0, -10.0, 0, 21.0, -2.0), ("in", 27.5, 0.0, 30, 22.0, -10.0),
@@ -106,7 +106,7 @@ def judge_end(trk, p0, upright, grip_deg, target, place_mm):
     let go, upright on the table, moved, and on the target (without a target: inside the band)."""
     c = np.array([r[1:4] for r in trk])
     end = c[-1]
-    ok = (c[:, 2].max() - p0[2] > 0.030 and abs(end[2] - p0[2]) < 0.005 and upright > 0.95 and grip_deg > 16.0
+    ok = (c[:, 2].max() - p0[2] > 0.030 and abs(end[2] - p0[2]) < 0.005 and upright > 0.95 and grip_deg > 80.0
           and math.hypot(end[0] - p0[0], end[1] - p0[1]) > 0.020)
     if target is None:
         return bool(ok and BAND[0][0] <= end[0] * 100 <= BAND[0][1] and BAND[1][0] <= end[1] * 100 <= BAND[1][1])
@@ -157,13 +157,13 @@ class Bench:
         time.sleep(dt + 1.0)
 
     def tips(self, q):
-        """(fixed jaw tip, middle of the gap at the fixed tip's height), from the measured joints."""
-        _, fixed, moving = self.m.tips(q[:5], q[5])
-        mid = (fixed + moving) / 2
-        return fixed, np.array([mid[0], mid[1], fixed[2] - self.m.table_z])
+        """(tool point, the same with its height above the table), from the measured joints."""
+        _, right, left = self.m.tips(q[:5], q[5])
+        mid = (right + left) / 2
+        return mid, np.array([mid[0], mid[1], mid[2] - self.m.table_z])
 
     def start_track(self):
-        """Truth and fixed jaw tip at 20 Hz from now on: rows (t, cube x y z, tip x y z)."""
+        """Truth and tool point at 20 Hz from now on: rows (t, cube x y z, tip x y z)."""
         self.trk, self.tracking, self.t0 = [], True, time.monotonic()
 
         def loop():

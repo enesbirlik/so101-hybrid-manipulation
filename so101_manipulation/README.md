@@ -100,12 +100,12 @@ Now (`close_up`): only **per-frame** observations (`/cubes/detections`, by image
 
 ### Other cubes (clutter)
 
-A pick of K2 failed on 2026-11-22 with K4 4.7 cm away (centre to centre): the jaws open to a 53 mm gap, so a jaw pad lands 27-34 mm from the cube's centre (the jaw is ~1-1.6 cm thick in its lowest 2.5 cm), where the neighbour's face was (47 − 15 = 32 mm). The planner now treats every other cube the node knows as an obstacle (`clutter.py`):
+A pick of K2 failed on 2026-11-22 with K4 4.7 cm away (centre to centre): the open jaws (53 mm gap) put a jaw 27-34 mm from the cube's centre, where the neighbour's face was (47 − 15 = 32 mm). The planner now treats every other cube the node knows as an obstacle (`clutter.py`):
 
 - **Obstacles**: the node's memory of where each cube was last seen (`clutter_max_age_s`), except the target, the held cube, the cube to stack on and the cubes under the target (its support, like the table); only those within 16 cm of the target. Each is an upright box: its square (edge, yaw) from the table up to its top (a 2-stack is 6 cm tall).
-- **Hand footprint**: the mesh points of `gripper_link` (body + fixed jaw), the moving jaw (at the gripper angle) and the wrist camera, thinned to a 2 mm grid. At each arm pose, the points below an obstacle's top + `clutter_margin_mm` are projected onto the table, one convex hull per link (the two jaws separately, so the gap between them stays free); the clearance is the 2-D distance from those hulls to the obstacle's square (negative = overlap). Only the part of the hand low enough to touch the box counts: jaws passing over a lower cube are fine, a 3-stack next to the target also meets the camera.
+- **Hand footprint**: the mesh points of `gripper_link` (the gripper body), the two fingers (at the gripper angle) and the wrist camera, thinned to a 2 mm grid. At each arm pose, the points below an obstacle's top + `clutter_margin_mm` are projected onto the table, one convex hull per link (the two jaws separately, so the gap between them stays free); the clearance is the 2-D distance from those hulls to the obstacle's square (negative = overlap). Only the part of the hand low enough to touch the box counts: jaws passing over a lower cube are fine, a 3-stack next to the target also meets the camera.
 - **Checked poses**: the hover, every descent point down to the grasp (the lift and the back-off reuse them), the exit of a tilted lift. ~10 ms per plan.
-- **Choice**: the planner drops every closing option (of the 4, within the roll limit) whose hand comes closer than `clutter_margin_mm` (5 mm) to a neighbour, and picks the best of the rest as before (smallest |roll|). If the vertical grasps all meet a neighbour, the tilt sweep may lean up to 15° to get round it. If none clears, smaller openings are tried: the middle, then a jaw gap of cube + 2 × `clutter_min_side_mm` (24.4° for 30 mm / 8 mm; never below the contact window, far above the floor), skipping an opening when the rejected poses show it cannot clear. Else the pick fails in `approach`, before any move, naming the neighbour: `no clear grasp of cube_2: cube_4 at (26.7, 0.0) cm, 4.7 cm away is in the way: the hand comes within +2 mm of it (margin 5 mm) for every closing direction, also with the jaws opened only to 24.4 deg`. The chosen opening is used for the approach, the descent and a back-off; the node logs `clutter: 1 cube(s) near cube_2 (closest cube_4 ..., 4.7 cm away): closing along +110 deg, jaws 30.0 deg, hand 25 mm from cube_4; 1 option(s) dropped`.
+- **Choice**: the planner drops every closing option (of the 4, within the roll limit) whose hand comes closer than `clutter_margin_mm` (5 mm) to a neighbour, and picks the best of the rest as before (smallest |roll|). If the vertical grasps all meet a neighbour, the tilt sweep may lean up to 15° to get round it. If none clears, smaller openings are tried: the middle, then a jaw gap of cube + 2 × `clutter_min_side_mm` (104° for 30 mm / 8 mm; never below the contact window, far above the floor), skipping an opening when the rejected poses show it cannot clear. Else the pick fails in `approach`, before any move, naming the neighbour: `no clear grasp of cube_2: cube_4 at (26.7, 0.0) cm, 4.7 cm away is in the way: the hand comes within +2 mm of it (margin 5 mm) for every closing direction, also with the jaws opened only to 104.0 deg`. The chosen opening is used for the approach, the descent and a back-off; the node logs `clutter: 1 cube(s) near cube_2 (closest cube_4 ..., 4.7 cm away): closing along +110 deg, jaws 119.0 deg, hand 25 mm from cube_4; 1 option(s) dropped`.
 - **Place**: the same check for the jaws at the hold angle along the descent, the placed cube's own square (≥ margin from every neighbour), and the release: the largest of the openings above whose jaws clear (the release and the retreat then use it). A free-yaw place whose roll-free plan meets a neighbour tries closing directions every 15°. `place --on k`: cube *k* (and what is under it) is the target, the others are obstacles. Refused in `carry` with the neighbour's name.
 - **Timing**: no neighbour within 16 cm: no change. A neighbour: the closing options are already solved; the check adds ~10 ms each. A smaller opening is a new plan (~0.5-2 s); a refusal at a cube in vertical reach takes 1-4 s (offline, this machine).
 - Not covered: the transit (the path between poses is checked against the table, with 45 mm clearance, not against cubes: a 2-stack is 60 mm tall), the wide-open exit after a 3-level stack (`retreat_wide_open_deg`), cubes the node has not seen (run an overview first), and a cube moved by hand after it was last seen.
@@ -147,11 +147,11 @@ Every pick and place times its phases (`timing.PhaseTimer`; a retried phase adds
 
 ## Grasp geometry (`grasp.py`)
 
-- `gripper_frame_link` is the **fixed** jaw tip. At 30° open the gap midpoint is ~3 cm beside it, so the IK puts the point `gap_fraction` of the way from the fixed to the moving jaw tip (moving jaw tip = the mesh vertex farthest from its joint) over the cube centre, and the fixed tip at the grasp height.
+- `gripper_frame_link` is the middle of the gap at the height of the finger tips. Both fingers move by the same amount, so it stays there at every opening: the IK puts it over the cube centre, and closing or releasing does not push the cube sideways. (The single rotating jaw used until 2026-12-31 tipped the cube on release; the sideways back-off that made up for it is gone, the hand now leaves straight up.)
 - The jaws close along a face normal: 4 options (`yaw + k·90°`). Options whose wrist roll would be beyond `roll_limit_deg` are dropped (the camera cable tore at −124°); the rest are solved (hover, every descent step, grasp, with the same closing direction) and the one with a good IK, clear of the other cubes (`accept`, see [Other cubes](#other-cubes-clutter)), and the smallest |roll| wins.
 - Vertical jaws reach ~14-30 cm out. Elsewhere (`allow_tilt`) the **tilt sweep** (below), else a clear "reach" message. The hover is lowered from `hover_height` towards `hover_min_height` when needed. A cube on another cube is grasped relative to its own bottom.
 - **Tilt sweep** (`plan_tilted`, replaces the weighted "tilted" pass that preferred missing the cube by 2-4 cm over leaning more than ~3.5°). The 5-DOF arm keeps the jaw axis in its own vertical plane, so the jaws can only LEAN in that plane: tips away from the base for far cubes (the approach comes from the robot's side), towards the base for near ones. Leans `±tilt_step_deg, ±2·step, …` up to `max_tilt_deg`, smallest first; for each lean and closing option one exact solve of 5 equations in 5 joints: grasp point (3, hard, `ik_tolerance_mm`), lean (1, hard), closing direction along the face normal (1, soft within `close_tol` 3°, because |wrist_roll| ≤ 90° can leave it 1-2° short). The first lean with a full plan wins; among its options the smallest |roll| and the most horizontal closing direction. `max_close_elev_deg` bounds how far the closing direction may tip out of the horizontal (a jaw closing along the leaning plane meets the cube's vertical faces at that angle).
-- Grasp point of a tilted grasp: the gap point lies on the jaw axis through the cube centre at **mid-height**, `d` beyond it, with `d` such that vertical jaws would put it where the vertical planner does: the pads stay centred on the cube's mid-height as the jaws lean. If the lowest point of the hand (table model, moving jaw included) is below `min_final_clearance_mm`, the grasp point rises in 2 mm steps (≤ 6 mm). The gap-midpoint correction is the same 3-D point in `gripper_link`, so it is exact in the tilted frame.
+- Grasp point of a tilted grasp: the gap point lies on the jaw axis through the cube centre at **mid-height**, `d` beyond it, with `d` such that vertical jaws would put it where the vertical planner does: the pads stay centred on the cube's mid-height as the jaws lean. If the lowest point of the hand (table model, fingers included) is below `min_final_clearance_mm`, the grasp point rises in 2 mm steps (≤ 6 mm).
 - Approach of a tilted grasp: the hover is `hover_height − grasp_tip_height` back **along the jaw axis** from the grasp point, and the descent follows that line (the jaws slide onto the cube); if that line runs out of the workspace (near the base wrist_flex is at its limit) the descent goes straight down with the jaws leaning. Lift: back along the line to the hover, then up to an exit pose (the height the leaning line gave away + 2 cm, if reachable).
 - Contact on the way down: `contact_watch` takes the joint a push against the descent line deflects most (`J_k · line` at the grasp pose; the lag of joint k is proportional to it). That is shoulder_lift with a positive lag for every grasp checked, vertical or leaning to 45°, so the existing threshold applies; `tilt_contact_joint` overrides it for tilted grasps.
 - A **tilted hold is placed with the same lean and wrist_roll** (`plan_place_held`: the only hand orientations that keep the cube flat are the grasp's turned about the vertical), straight down onto the target or, far out, along the jaw axis. The arm reaches that orientation only in a band of radii, so if the cube cannot go down flat the lean moves towards vertical in 5° steps, at most `PLACE_MAX_TILT_DEG` (10°): the cube then lands on one bottom edge (released with that edge `release_gap` above the surface) and settles flat when let go; the plan summary says so. Measured offline: a cube picked at 40 cm (30° lean) can be put down at 18-30 cm (flat at 22 and 30 cm, 5° elsewhere); one picked at 12 cm (10° inward lean) only at ~20-25 cm. Yaw and stacking alignment are not chosen for a tilted hold (they follow from the pan). Outside the band the place fails in `carry` with the reason.
@@ -162,19 +162,19 @@ Every pick and place times its phases (`timing.PhaseTimer`; a retried phase adds
 
 **Without a wrist camera** `so101_fast_pick` and `so101_topple` use the top camera's detector (fast pick: no close-up then; 2 of 2 on the real arm, 4-5 mm off the target).
 
-**Reach** (`config/reach.yaml`, 2026-11-22: 30 mm cube, 30° open, max lean 45°, step 5°, closing ≤ 20° off horizontal, |roll| ≤ 90°; cube yaws 0/15/30/45° in base_link; radius from base_link's origin, 1 cm steps). Before the tilt sweep: 14-30 cm at pan 0, 12-30 cm at ±60°.
+**Reach** (`config/reach.yaml`, 2027-01-01, parallel gripper: 30 mm cube, 119° open, max lean 45°, step 5°, closing ≤ 20° off horizontal, |roll| ≤ 90°; cube yaws 0/15/30/45° in base_link; radius from base_link's origin, 1 cm steps). Before the tilt sweep: 14-30 cm at pan 0, 12-30 cm at ±60°.
 
 | pan | near (some yaw) | far (some yaw) | near (all yaws) | far (all yaws) |
 |---|---|---|---|---|
-| −60 | 8 | 41 | 11 | 39 |
-| −45 | 9 | 42 | 12 | 37 |
-| −30 | 10 | 43 | 13 | 38 |
-| −15 | 10 | 43 | 12 | 38 |
-| 0 | 11 | 43 | 14 | 38 |
-| +15 | 11 | 43 | 13 | 40 |
-| +30 | 10 | 43 | 13 | 39 |
-| +45 | 9 | 42 | 11 | 37 |
-| +60 | 9 | 41 | 11 | 36 |
+| −60 | 9 | 41 | 10 | 36 |
+| −45 | 11 | 42 | 11 | 36 |
+| −30 | 11 | 40 | 12 | 36 |
+| −15 | 12 | 38 | 12 | 37 |
+| 0 | 12 | 43 | 12 | 37 |
+| +15 | 12 | 43 | 12 | 37 |
+| +30 | 11 | 43 | 12 | 36 |
+| +45 | 11 | 42 | 11 | 34 |
+| +60 | 9 | 36 | 10 | 33 |
 
 At the far end the jaws lean the full 45°. What stops it: for a cube whose face normal is within ~20° of the radial direction, the arm's length (at 44 cm the IK misses by 3-5 mm; a 60° lean would add ~1 cm, to 44 cm, nothing reaches 46+); for other yaws, the closing direction: the jaws can only lean in the arm's plane, so a cube turned 25-45° to the radial direction is gripped with the closing direction tipped out of the horizontal by asin(sin(yaw)·sin(lean)) > 20°, and the two other closing options need wrist_roll ±135° (camera cable). At pan 0: any yaw up to 37-38 cm, at 40 cm yaws within ±25° of radial, at 42 cm within ±20°. At the near end shoulder_lift is at its limit (−97°) and wrist_flex at 95°, with an inward lean of 10-20°.
 
@@ -184,10 +184,22 @@ At the far end the jaws lean the full 45°. What stops it: for a cube whose face
 
 A 30 mm paper cube was crushed by a position-controlled close far below its width. The rules now:
 
-1. **Hard command floor.** No gripper command ever goes below the angle of a jaw gap of `cube_edge_mm − squeeze_mm` (gap ≈ `gap_zero_mm` + `gap_per_deg_mm` × angle; 30 mm, 1.5 mm → **11.48°**). The closing ramp ends there, hold targets are clamped to it, and `motion.py` clamps every gripper goal the node sends. The servo is position-controlled, so this alone bounds the force. Measured: an empty gripper commanded to 11.48° stops at 12.04° (deadband), the paper cube at 12.48–12.57° held steadily for 10 s, undamaged.
-2. **Torque limit** `gripper_torque_limit` (200 = 20 %, enough for a paper cube) during the grasp: published repeatedly until the `torque_limit` readback in `/dynamic_joint_states` matches (a single publish was lost on the real arm), abort if not within `torque_limit_timeout_s`; restored to `gripper_torque_restore` only after the gripper has opened. Skipped on mock hardware; on the real arm a missing interface aborts unless `torque_limit_required` is false.
-3. **Two-speed close**, with contact detection on the way: fast (`close_fast_speed_deg_s`) from `open_deg` down to `expected + contact_window_deg + close_slow_lead_deg` (21.1° for 30 mm), where no contact can count anyway, then slow (`close_speed_deg_s`) through the whole window down to the floor (`soft_grasp.close_ramp`; 2.0 s instead of 3.1 s). The slow part is sent in 1° pieces with explicit velocities (`ramp_trajectory`) so the controller's cubic segments are straight lines there and the last piece ends at rest exactly at the floor without overshoot (positions-only inner points made the mock controller dip to 11.14°, below the floor). Only samples of the slow part train the contact baseline (`ContactDetector.baseline_below_deg`): the larger tracking lag of the fast part would make a contact show late. Sign: the controller lag (commanded − measured) goes *negative* when the jaws are blocked (free closing −0.3…−0.5°). The detector uses `measured − commanded` above its running free-closing baseline > `contact_lag_deg` for `contact_samples` samples (optionally load). A contact above `expected + contact_window_deg` (expected 12.6° for 30 mm) means something wider is between the jaws: freeze, open, back off, retry (`grasp_retries`) or abort. A contact inside the window moves the command to max(floor, contact − `squeeze_deg`). Note: with the floor this close to the cube the lag barely moves (−0.7° on the real arm), so the held decision does not rely on it.
-4. **Held or not**, standing at the final command `c` after `grip_settle_s`: **held** if the jaws stopped above `c + empty_deadband_deg + held_angle_margin_deg` (12.29° for 30 mm) or the current averaged over `current_window_s` is ≥ `held_current_ma`; **empty** if at or below `c + empty_deadband_deg + empty_angle_tol_deg` with current < `empty_current_ma`; anything else is **uncertain** and treated as not held. The same check runs again after the lift. While the cube is held, until the release, a second check runs at 20 Hz, idle or moving (`soft_grasp.lost`): jaws that closed more than half of the way from the held angle to where empty jaws stop, with the current below `held_current_ma`, for `drop_confirm_s` without a break, mean the cube fell out (wooden cube: 11.8° / 110 mA held, 9.1° / 6 mA after). The arm stops, PlaceCube fails in the running phase with `dropped cube_<k>: ...`, `held` goes back to null and `~/state` carries `dropped` until the next pick.
+1. **Hard command floor.** No gripper command ever goes below the angle of a jaw gap of `cube_edge_mm − squeeze_mm` (gap ≈ `gap_zero_mm` + `gap_per_deg_mm` × angle; 30 mm, 1.5 mm → **66.9°**). The closing ramp ends there, hold targets are clamped to it, and `motion.py` clamps every gripper goal the node sends. The servo is position-controlled, so this alone bounds the force. The gap model is the parallel gripper's design (pinion radius 13.5 mm, 1.5 mm of ribs per finger), **not measured on a cube yet**: a 30 mm cube should stop the fingers at 70°.
+2. **Torque limit** `gripper_torque_limit` (120 = 12 %, at most ~12 N per finger; the printed racks and fingers are never given more than 25 %) during the grasp: published repeatedly until the `torque_limit` readback in `/dynamic_joint_states` matches (a single publish was lost on the real arm), abort if not within `torque_limit_timeout_s`; restored to `gripper_torque_restore` only after the gripper has opened. Skipped on mock hardware; on the real arm a missing interface aborts unless `torque_limit_required` is false.
+3. **Two-speed close**, with contact detection on the way: fast (`close_fast_speed_deg_s`) from `open_deg` down to `expected + contact_window_deg + close_slow_lead_deg` (92° for 30 mm), where no contact can count anyway, then slow (`close_speed_deg_s`) through the whole window down to the floor (`soft_grasp.close_ramp`). The slow part is sent in 1° pieces with explicit velocities (`ramp_trajectory`) so the controller's cubic segments are straight lines there and the last piece ends at rest exactly at the floor without overshoot (positions-only inner points made the mock controller dip below the floor). Only samples of the slow part train the contact baseline (`ContactDetector.baseline_below_deg`): the larger tracking lag of the fast part would make a contact show late. Sign: the controller lag (commanded − measured) goes *negative* when the jaws are blocked (free closing on the parallel gripper: −2.6° at 13°/s). The detector uses `measured − commanded` above its running free-closing baseline > `contact_lag_deg` for `contact_samples` samples (optionally load). A contact above `expected + contact_window_deg` (expected 70° for 30 mm) means something wider is between the jaws: freeze, open, back off, retry (`grasp_retries`) or abort. A contact inside the window moves the command to max(floor, contact − `squeeze_deg`). Note: with the floor this close to the cube the lag barely moves, so the held decision does not rely on it.
+4. **Held or not**, standing at the final command `c` after `grip_settle_s`: **held** if the jaws stopped above `c + empty_deadband_deg + held_angle_margin_deg` (a little above the floor) or the current averaged over `current_window_s` is ≥ `held_current_ma`; **empty** if at or below `c + empty_deadband_deg + empty_angle_tol_deg` with current < `empty_current_ma`; anything else is **uncertain** and treated as not held. The same check runs again after the lift. While the cube is held, until the release, a second check runs at 20 Hz, idle or moving (`soft_grasp.lost`): jaws that closed more than half of the way from the held angle to where empty jaws stop, with the current below `held_current_ma`, for `drop_confirm_s` without a break, mean the cube fell out (seen with the old jaws: 110 mA held, 6 mA after). The arm stops, PlaceCube fails in the running phase with `dropped cube_<k>: ...`, `held` goes back to null and `~/state` carries `dropped` until the next pick.
+
+**What the gripper can feel** (`grip_sense.py`, a pure model; the pick node does not act on it yet). The pinion (r = 13.5 mm) turns torque into force directly, so the servo's own readings say something about the object:
+
+| quantity | how | from |
+|---|---|---|
+| width | 0.4712 mm per degree − 3 mm of ribs, extrapolated to zero force | design; encoder step 0.04 mm |
+| force per finger | at most 1.09 N per 1 % load, after subtracting the free-running load (2 % friction + 1 % per 3 deg/s) | servo data sheet and design, **ideal: friction in the racks is not in it, never measured** |
+| free-running load | 4.0 % at 5 deg/s, 6.2 ± 0.5 % at 13 deg/s, the same over the whole travel; top speed 32 deg/s at a 12 % torque limit, 70 at 25 % | measured on the empty gripper, 2027-01-02 |
+| gripper's own stiffness | ~53 N/mm of gap, finger on finger | measured standing still, three runs alike; rough (4 encoder ticks), force scale as above |
+| stiffness of the object | slope of gap against force over small squeeze steps, minus the gripper's own give | limits: classes soft < 4, hard > 40 N/mm are first guesses |
+
+Objects much stiffer than the gripper (wood, metal) cannot be told apart: both read "hard". At 12 % the cube is held with at most ~12 N, and the 1.5° of squeeze gives ~6 N on a rigid object. The model recovers width within 0.3 mm and the right class from synthetic objects (`test_grip_sense.py`); no real object has been measured with it.
 
 Mock hardware has no contact and no deadband: without `sim_contact_deg` a pick ends cleanly "not held" (jaws at the floor = empty); with it, the measured angle is replaced by max(actual, `sim_contact_deg`).
 
@@ -234,6 +246,7 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 | `so101_manipulation/soft_grasp.py` | floor, contact detector, two-speed close ramp, hold target, held / empty |
 | `so101_manipulation/timing.py` | per-phase timer |
 | `so101_manipulation/push.py` | `so101_push`: slide a cube to a point without gripping it |
+| `so101_manipulation/grip_sense.py` | width, force and stiffness of the held object from the gripper angle and load (model and numbers; below) |
 | `so101_manipulation/touch.py` | `so101_touch`: feel for a surface without a camera (below) |
 | `so101_manipulation/reach_map.py` | offline reach map with the planner (`python3 -m so101_manipulation.reach_map`), the `~/reach` publisher |
 | `config/reach.yaml` | the reach table `~/reach` publishes |
@@ -248,7 +261,8 @@ python3 test/smoke_mock.py                                    # miss, pick_place
 
 - **Tilted grasps (2026-11-22) have run on mock only.** Unknown on the real arm: the servo sag with the arm stretched to 40+ cm (the hover trim corrects it at the hover, the descent reuses the bias), whether the shoulder_lift lag still shows a jaw landing on a paper cube when the descent is mostly horizontal, how a paper cube behaves when the jaw pads meet it at up to `max_close_elev_deg` (20°) out of the horizontal, the camera's close-up view from a leaning hover, and placing a tilted hold. Start with `hover_only` picks at 34-38 cm.
 
-- `grasp_tip_height` 11 mm with `table_z` known to ~2.4 mm rms: the moving jaw hangs ~6 mm lower than the fixed tip at 30° open (lowest point ~4.7 mm above the table in the model).
+- **The parallel gripper has run empty on the real arm (2027-01-02), no grasp yet.** Not measured: the contact angle on a cube, the force at a torque limit, and the contact thresholds on an object (scaled from the old jaws). The tool is ~9 mm longer and heavier (the elbow rests ~1° below its command), so `table_z` and the fast-pick bias need a new check before the first descent. The wrist camera is off the arm: it needs a new hand-eye calibration, and because the hand is bolted on turned by 180°, the views that look with it (`wrist_roll` −85°) must be turned too. Results dated before 2027 in this file are the old jaws'.
+- `grasp_tip_height` 6 mm with `table_z` known to ~2.4 mm rms: both finger tips are the lowest points of the hand.
 - The descent contact thresholds come from the toy grasp; a paper cube may give a weaker shoulder_lift lag when a jaw lands on it.
 - Close-up visibility of the cube at the hover with the jaws open, and the far/close accuracy, are from one session.
 - **Close-up refinement (2026-11-22 fix) has run on mock and offline replays only.** Check on the arm with `pick k --hover-only` after an overview: the refine line should read `close-up 1: ... from 4 frames (spread x mm), shift y mm` with y the real far/near difference (it was silently ~0 before); "keeping the far one" should now carry its reason. If it says "no frame processed", the detector's motion gate (0.1 rad/s on any joint, incl. the gripper) is tripping at the hover (servo hunting); if "in none of N frames", save a wrist frame at the hover together with `/joint_states` to compare the cube's place in the image with the fisheye model (the 2026-11-22 views suggest it sits lower than the model says).
@@ -284,7 +298,7 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 | `search_pans_deg` | `[0.0, -25.0, 25.0, -45.0, 45.0]` | pan angles of the search views |
 | `search_initial_wait_s` | `1.0` | first look for the cube where the arm is, this long |
 | `search_view_wait_s` | `2.0` | wait for a stable cube at each view pose |
-| `search_gripper_deg` | `12.0` | jaws nearly shut while searching (they hide less of the image); clamped to the floor |
+| `search_gripper_deg` | `68.0` | jaws nearly shut while searching (they hide less of the image); clamped to the floor |
 | `search_fresh_s` | `1.0` | a stable estimate with obs_min_fresh observations from the last this many s skips the search |
 | `search_empty_frames` | `6` | leave a view early once this many processed frames (/cubes/detections) after the settle did not show the cube; 0 = always wait search_view_wait_s |
 | `search_aim_heights` | `[0.22, 0.26, 0.18]` | camera heights [m] tried for the first view, aimed at where the cube was last seen (the first that sees it wins) |
@@ -301,17 +315,15 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `open_deg` | `30.0` | gripper opening for the approach (~53 mm gap) |
-| `grasp_tip_height` | `0.011` | fixed jaw tip above the cube's bottom at the grasp |
-| `hover_height` | `0.07` | fixed jaw tip above the cube's bottom at the hover |
+| `open_deg` | `119.0` | gripper opening for the approach (~53 mm gap) |
+| `grasp_tip_height` | `0.006` | finger tips above the cube's bottom at the grasp; the ribs start 13.5 mm above the tips: at 11 mm they held only the top 5 mm of a 30 mm cube, at 6 mm 10 mm of it, with the table clearance of the old jaws (~5 mm) |
+| `hover_height` | `0.065` | finger tips above the cube's bottom at the hover (+ the cube's height over cube_edge_mm for taller cubes) |
 | `retreat_clear_m` | `0.02` | after a release the jaw tips rise this far over the released cube's top |
-| `retreat_wide_open_deg` | `50.0` | ...else the jaws open this wide and lean a little to rise off the cube |
-| `retreat_max_back_m` | `0.08` | ...drawing back toward the base by up to this when straight up is out of reach |
+| `retreat_wide_open_deg` | `130.0` | ...else the jaws open this wide and lean a little to rise off the cube |
 | `stack_snap_m` | `0.012` | stacking: the lower cube's top snaps to a whole cube level when this close |
 | `stack_min_rise_m` | `0.01` | stacking: the lowest hover above the release height (vertical reach ends ~9 cm up) |
 | `hover_min_height` | `0.05` | lowest hover tried when the hover is out of reach |
 | `descend_step` | `0.01` | height step of the descent |
-| `gap_fraction` | `0.5` | where the cube centre goes between the fixed (0) and moving (1) jaw tip; 0.5 = gap midpoint |
 | `allow_tilt` | `true` | allow a tilted approach (<= max_tilt_deg) where vertical jaws do not reach |
 | `max_tilt_deg` | `45.0` | largest jaw lean of the tilt sweep (far cubes lean out, near cubes lean in) |
 | `tilt_step_deg` | `5.0` | lean step of the tilt sweep; the smallest lean that works is used |
@@ -327,9 +339,9 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `refine_max_iter` | `2` | close-up refinements at the hover |
-| `trim_tol_deg` | `0.3` | hover trim: stop when every measured arm joint is within this of the plan |
-| `trim_max_iter` | `2` | hover trim: correction moves at most (each applies the whole measured error) |
+| `refine_max_iter` | `1` | close-up refinements at the hover (1: re-target once, no second look; second looks only confirmed, 0.1-0.2 mm) (2026-12-11) |
+| `trim_tol_deg` | `0.5` | hover trim: stop when every measured arm joint is within this of the plan (0.5 deg ~ 1.2 mm at the tip; with the friction offset the trims are <= 0.6 deg) (2026-12-11) |
+| `trim_max_iter` | `1` | hover trim: correction moves at most (each applies the whole measured error; one pass placed cubes within 1-5 mm) (2026-12-11) |
 | `trim_max_bias_deg` | `5.0` | hover trim: largest correction added to a joint command |
 | `trim_move_s` | `0.4` | hover trim: duration of one correction move |
 | `trim_settle_s` | `0.25` | hover trim: wait before each measurement |
@@ -368,32 +380,32 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `close_speed_deg_s` | `6.0` | closing ramp speed inside the contact window (and close_slow_lead_deg above it) |
-| `close_fast_speed_deg_s` | `20.0` | closing speed above the contact window + close_slow_lead_deg (no contact can count there); <= close_speed_deg_s: one slow ramp from open |
-| `close_slow_lead_deg` | `3.5` | the slow part starts this far above the window (the contact baseline warms up) |
+| `close_speed_deg_s` | `15.0` | closing ramp speed inside the contact window (and close_slow_lead_deg above it) |
+| `close_fast_speed_deg_s` | `25.0` | closing speed above the contact window + close_slow_lead_deg (no contact can count there); <= close_speed_deg_s: one slow ramp from open |
+| `close_slow_lead_deg` | `8.0` | the slow part starts this far above the window (the contact baseline warms up) |
 | `open_during_approach` | `true` | open the jaws during the move to the hover (the path is checked for closed, half-open and open jaws) instead of before it |
-| `open_speed_deg_s` | `20.0` | opening speed (release, abort) |
+| `open_speed_deg_s` | `25.0` | opening speed (release, abort); the lowered torque limit allows only ~36 deg/s (estimate) |
 | `contact_lag_deg` | `1.0` | contact when measured - commanded (= -(controller lag), positive when blocked) is this far above its free-closing baseline |
 | `contact_samples` | `3` | consecutive samples over the threshold |
 | `contact_load_pct` | `0.0` | /load - baseline/ that also counts as contact; 0 = off |
 | `squeeze_deg` | `1.5` | hold target = contact angle - this, never below the floor |
-| `squeeze_mm` | `1.5` | HARD FLOOR: no gripper command below the angle of a gap of cube_edge_mm - this (30 mm -> ~11.5 deg); the closing ramp ends there |
-| `contact_window_deg` | `5.0` | contact must lie within expected +- this, else abort |
-| `gap_zero_mm` | `13.0` | jaw gap at 0 deg |
-| `gap_per_deg_mm` | `1.35` | jaw gap per degree (<= 30 deg) |
-| `empty_deadband_deg` | `0.56` | empty jaws stop this far above the command (servo deadband; real arm: command 11.48 -> 12.04 deg) |
+| `squeeze_mm` | `1.5` | HARD FLOOR: no gripper command below the angle of a gap of (the cube's width between the jaws) - this (30 mm -> ~66.9 deg); the closing ramp ends there |
+| `contact_window_deg` | `14.0` | contact must lie within expected +- this, else abort |
+| `gap_zero_mm` | `-3.0` | jaw gap at 0 deg between the finger ribs (1.5 mm each, from 13.5 mm above the tips); the flat tips are 3 mm wider |
+| `gap_per_deg_mm` | `0.4712` | jaw gap per degree (both fingers, pinion radius 13.5 mm), linear; by design, not measured yet |
+| `empty_deadband_deg` | `0.56` | empty jaws stop this far above the command (servo deadband; old jaws: command 11.48 -> 12.04 deg) |
 | `held_angle_margin_deg` | `0.25` | held: measured > command + empty_deadband_deg + this |
 | `empty_angle_tol_deg` | `0.15` | empty: measured <= command + empty_deadband_deg + this (and low current) |
-| `held_current_ma` | `12.0` | held: or the gripper current at/above this (real arm: 13-20 mA with the cube, 6 empty) |
-| `empty_current_ma` | `10.0` | empty: current below this |
+| `held_current_ma` | `22.0` | held: or the gripper current at/above this (real arm: 7-12 mA empty; finger on finger 20 mA at 7 % load, 30 at 9 %) |
+| `empty_current_ma` | `16.0` | empty: current below this |
 | `current_window_s` | `0.3` | the current is averaged over this |
 | `drop_confirm_s` | `0.25` | a held cube counts as dropped after the jaws read lost for this long |
 | `grip_settle_s` | `0.4` | wait after the close before judging the grip |
 | `hold_ramp_s` | `0.15` | time to move the command to the hold target |
 | `grasp_retries` | `1` | retries after a contact outside the window |
 | `sim_contact_deg` | `NaN` | MOCK ONLY: pretend a cube blocks the jaws at this angle (NaN = off); refused unless robot_description uses mock_components |
-| `gripper_torque_limit` | `200.0` | gripper torque limit during the grasp, 0.1 % units (200 = 20 %, holds a paper cube); <= 0 = do not touch it |
-| `gripper_torque_restore` | `1000.0` | torque limit restored after the gripper opened (clamped by the hardware) |
+| `gripper_torque_limit` | `120.0` | gripper torque limit during the grasp, 0.1 % units (120 = 12 %: at most ~12 N per finger, `grip_sense.py`); <= 0 = do not touch it |
+| `gripper_torque_restore` | `250.0` | torque limit restored after the gripper opened; must equal the gripper's ceiling in so101.ros2_control.xacro (the readback is compared) |
 | `torque_limit_topic` | `/gripper_torque_controller/commands` | std_msgs/Float64MultiArray command topic |
 | `torque_limit_timeout_s` | `3.0` | abort when the torque_limit readback does not match within this |
 | `torque_limit_required` | `true` | abort when the torque limit interface is missing (skipped on mock hardware) |
@@ -411,8 +423,8 @@ All in `config/pick_place.yaml`. Lengths in m unless `_mm`, angles in degrees, s
 |---|---|---|
 | `transit_speed` | `0.9` | rad/s, transit |
 | `approach_speed` | `0.45` | rad/s, re-targeting at the hover |
-| `descend_speed` | `0.2` | rad/s, descent steps |
-| `lift_speed` | `0.3` | rad/s, lift / retreat |
+| `descend_speed` | `0.4` | rad/s, descent above the contact zone (inside it: x contact_zone_speed_factor) |
+| `lift_speed` | `0.45` | rad/s, lift / retreat |
 | `min_move_s` | `0.8` | shortest move |
 | `settle_s` | `0.3` | pause after each move |
 | `transit_clearance_mm` | `45.0` | lowest point (arm, camera, carried cube) above the table on transits; cubes are 30 mm tall |

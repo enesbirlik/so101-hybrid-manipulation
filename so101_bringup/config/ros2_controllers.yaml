@@ -47,8 +47,8 @@ torque_controller:
     interface_name: enable
 
 # /gripper_torque_controller/commands (std_msgs/Float64MultiArray): the gripper servo's torque limit,
-# 0.1 % units: [250.0] = 25 %. Clamped to 0..the gripper's torque_limit parameter (default 1000), so
-# [1000.0] restores it. Applied before the next goal position; it stays until changed (also after
+# 0.1 % units: [150.0] = 15 %. Clamped to 0..the gripper's torque_limit parameter (250 in
+# so101.ros2_control.xacro: what the printed racks and fingers carry), so [250.0] restores it. Applied before the next goal position; it stays until changed (also after
 # this controller is deactivated) and is reset to the parameter when the hardware is activated.
 gripper_torque_controller:
   ros__parameters:

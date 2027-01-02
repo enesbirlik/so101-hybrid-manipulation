@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from so101_manipulation.grasp import TILT_MAX_RAISE, GraspPlanner, contact_watch, fold_quarter  # noqa: E402
 from so101_manipulation.kinematics import ArmModel, within_limits  # noqa: E402
 
-OPEN = math.radians(30)
+OPEN = math.radians(119)
 EDGE = 0.03
 FAR = (0.38, 0.0)
 
@@ -41,7 +41,7 @@ def same(a, b):
 
 def gap_point(planner, q):
     Th = planner.m.hand(q)
-    return Th[:3, :3] @ planner.hand_point(OPEN) + Th[:3, 3]
+    return Th[:3, :3] @ planner.hand_point() + Th[:3, 3]
 
 
 def test_far_cube_leans_out(far_plan):
@@ -56,8 +56,8 @@ def test_smallest_lean_is_chosen(planner, far_plan):
     """Nothing at the next smaller lean (either sign) works for the same cube."""
     smaller = far_plan.lean_deg - 5.0
     heights = list(np.arange(0.07, 0.05 - 1e-4, -0.005))
-    plan, _ = planner.plan_tilted(np.array(FAR), planner.close_options(0.0), OPEN, [h - 0.011 for h in heights],
-                                  0.011, edge=EDGE, leans_deg=[smaller, -smaller])
+    plan, _ = planner.plan_tilted(np.array(FAR), planner.close_options(0.0), OPEN, [h - 0.006 for h in heights],
+                                  0.006, edge=EDGE, leans_deg=[smaller, -smaller])
     assert plan is None
 
 

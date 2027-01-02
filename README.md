@@ -26,6 +26,7 @@ Hypotheses, metrics, and the planned experiment protocol: [docs/research/experim
 | Component | Details | Qty |
 |---|---|---|
 | Arm | SO-101 (TheRobotStudio), 3D-printed parts | 1 |
+| Gripper | Own 3D-printed parallel gripper (rack and pinion, 64 mm opening); the stock jaws until 2026-12-31 | 1 |
 | Servos | Feetech ST3215, 12 V serial bus servo: 5 DOF + gripper | 6 |
 | Servo driver | Waveshare ESP32-based bus servo driver board (USB serial). The first, non-ESP32 Waveshare board burned out | 1 |
 | Power supply | 12 V 10 A constant-voltage PSU | 1 |
@@ -132,6 +133,7 @@ ros2 launch so101_description display.launch.py
 - [Day 13 — A second look, a release that dragged the cube, and the first benchmark](docs/devlog/2026-12-12-day-13.md) (2026-12-12)
 - [Day 14 — Two learned policies that reach the cube and do not grasp it](docs/devlog/2026-12-17-day-14.md) (2026-12-13 to 2026-12-17)
 - [Day 15 — One camera, a push instead of a grasp, and cubes you can drag on the screen](docs/devlog/2026-12-23-day-15.md) (2026-12-22, 2026-12-23)
+- [Day 16 — A gripper of my own, and a servo that remembered an old speed limit](docs/devlog/2027-01-02-day-16.md) (2027-01-01, 2027-01-02)
 
 New entries follow [`docs/devlog/template.md`](docs/devlog/template.md). Videos are linked from the entries, not stored in the repo.
 

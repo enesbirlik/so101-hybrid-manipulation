@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from so101_manipulation.grasp import GraspPlanner, fold_quarter, wrap  # noqa: E402
 from so101_manipulation.kinematics import ArmModel, within_limits  # noqa: E402
 
-OPEN = math.radians(30)
+OPEN = math.radians(119)
 
 
 @pytest.fixture(scope="module")
@@ -25,18 +25,14 @@ def planner(model):
     return GraspPlanner(model)
 
 
-def gap_point(model, q, grip=OPEN, frac=0.5):
-    return model.tip(q) + model.gap_offset(q, grip, frac)
-
-
-def test_gap_midpoint_is_beside_the_fixed_tip(model, planner):
-    """At 30 deg open the gap midpoint is ~3 cm from gripper_frame_link (the fixed jaw tip)."""
+def test_fingers_are_symmetric_about_the_tool_point(model, planner):
+    """Both fingers slide: the tool point is the middle of the gap at every opening, 0.4712 mm per degree."""
     plan, msg = planner.plan_cube([0.22, 0.03], math.radians(20), OPEN)
     assert plan is not None, msg
-    off = model.gap_offset(plan.grasp.q, OPEN)
-    assert 0.02 < np.linalg.norm(off[:2]) < 0.04
-    # and that is why the correction matters: the fixed tip itself is far off the cube centre
-    assert np.linalg.norm(model.tip(plan.grasp.q)[:2] - [0.22, 0.03]) > 0.02
+    for deg in (0.0, 30.0, 70.0, 130.0):
+        _, right, left = model.tips(plan.grasp.q, math.radians(deg))
+        assert np.allclose((right + left) / 2, model.tip(plan.grasp.q), atol=1e-9)
+        assert abs(np.linalg.norm(left - right) * 1000 - 0.4712 * deg) < 0.05
 
 
 @pytest.mark.parametrize("xy,yaw", [((0.22, 0.03), 20), ((0.20, -0.12), -30), ((0.15, 0.15), 44), ((0.28, 0.05), 0)])
@@ -44,20 +40,12 @@ def test_gap_midpoint_over_cube_centre(model, planner, xy, yaw):
     plan, msg = planner.plan_cube(xy, math.radians(yaw), OPEN)
     assert plan is not None, msg
     for h, r in zip(plan.heights, plan.descent):
-        g = gap_point(model, r.q)
+        g = model.tip(r.q)
         assert np.linalg.norm(g[:2] - xy) < 0.002          # gap midpoint over the centre
         assert abs(model.tip(r.q)[2] - model.table_z - h) < 0.002
-    assert abs(model.tip(plan.grasp.q)[2] - model.table_z - 0.011) < 0.002
+    assert abs(model.tip(plan.grasp.q)[2] - model.table_z - 0.006) < 0.002
     assert plan.grasp.tilt_deg < 3.0                         # vertical jaws
     assert model.lowest(plan.grasp.q, OPEN)[1] > 0.003       # nothing touches the table
-
-
-def test_gap_fraction_moves_the_cube_towards_the_fixed_jaw(model, planner):
-    p_mid, _ = planner.plan_cube([0.22, 0.0], 0.0, OPEN, fraction=0.5)
-    p_near, _ = planner.plan_cube([0.22, 0.0], 0.0, OPEN, fraction=0.3)
-    d_mid = np.linalg.norm(model.tip(p_mid.grasp.q)[:2] - [0.22, 0.0])
-    d_near = np.linalg.norm(model.tip(p_near.grasp.q)[:2] - [0.22, 0.0])
-    assert d_near < d_mid
 
 
 @pytest.mark.parametrize("yaw", [-44, -30, -10, 0, 10, 20, 35, 44])

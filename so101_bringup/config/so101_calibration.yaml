@@ -6,8 +6,8 @@
 # (the offset is stored in each servo's EEPROM, address 31).
 #   joint_rad = direction * (ticks - zero) * 2*pi / 4096
 # zero is the pose held at Enter during calibration (the URDF zero pose);
-# for elbow_flex and the gripper it comes from a hard stop (folded = +91.8 deg,
-# closed = -10 deg).
+# for elbow_flex it comes from a hard stop (folded = +91.8 deg); the gripper's is the
+# closed position (0 deg).
 # direction is not measured: verify it against RViz before trusting it.
 joints:
   shoulder_pan:
@@ -48,8 +48,11 @@ joints:
     direction: 1
   gripper:
     id: 6
-    homing_offset: 33
-    range_min: 2044
-    range_max: 3510
-    zero: 2158
+    # parallel gripper, 2027-01-02 (the other joints: the date above): raw tick 3880 with the fingers just touching
+    # (closed slowly to 4.8 % load, torque then off); at 20 % torque they go 16 ticks further. range_max = 1540
+    # ticks open (64 mm); driven to 1523. The racks leave the pinion at ~1690 and nothing stops them.
+    homing_offset: -1216
+    range_min: 972
+    range_max: 2540
+    zero: 1000
     direction: 1

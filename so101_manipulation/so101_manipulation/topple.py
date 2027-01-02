@@ -24,7 +24,8 @@ from so101_manipulation.fast_pick import ARM, LOOK_DEG, finite_difference_veloci
 
 STACK_RADIUS = 0.025     # m, cubes this close (xy) to the named one belong to its stack
 EDGE = 0.03              # m, cube edge
-JAW_HALF = 0.015         # m, half the thickness of the closed jaws seen along the push
+JAW_HALF = 0.015         # m, half the width of the closed fingers seen along the push
+TIP_UNDER = 0.008        # m, the finger tips go this far under the middle of the cube they push
 
 
 def push_direction(stack_xy, mode):
@@ -184,12 +185,13 @@ def main():
             sweeps = []
             for h in levels:          # every sweep planned before the first move
                 start, end, line, h = push_line(xy, h, d, a.through_cm / 100)
-                targets = [(start, h + 0.025)] + [(p, h) for p in line] + [(end, h + 0.03)]
+                tip = h - TIP_UNDER
+                targets = [(start, tip + 0.025)] + [(p, tip) for p in line] + [(end, tip + 0.03)]
                 poses, prev = [], None
                 for p_xy, hh in targets:
                     # the jaws may lean (weak verticality): a closed paddle pushes as well leaning, and a stack
                     # ~27 cm out is out of vertical reach at its top's height (vertical reach ends ~9 cm up)
-                    r = pl.solve(p_xy, hh, None, grip, 0.5, vertical_weight=1.0, roll_hint=0.0 if prev is None else prev[4],
+                    r = pl.solve(p_xy, hh, None, vertical_weight=1.0, roll_hint=0.0 if prev is None else prev[4],
                                  seeds=None if prev is None else [prev], roll_weight=0.05)
                     if r.pos_err_mm > 3.0 or r.tilt_deg > 30.0 or abs(r.roll) > pl.roll_limit + 1e-6:
                         raise SystemExit(f"no hand pose at ({p_xy[0] * 100:.1f}, {p_xy[1] * 100:.1f}) cm, {hh * 100:.1f} cm "

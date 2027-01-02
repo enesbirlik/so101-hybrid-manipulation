@@ -2,11 +2,11 @@
 
 Interface (so101_hardware + gripper_torque_controller, added on a parallel branch):
   /gripper_torque_controller/commands  std_msgs/Float64MultiArray, [limit] in 0.1 % units
-                                        ([200.0] = 20 %, [1000.0] = back to the configured limit)
+                                        ([150.0] = 15 %, [250.0] = back to the gripper's ceiling)
   /dynamic_joint_states                 the gripper's `torque_limit` state interface (readback)
 
 Real arm, 2026-11-22: a single publish right after creating the publisher was lost; publishing
-repeatedly until the readback matches works. 20 % (200) holds a 30 mm paper cube.
+repeatedly until the readback matches works. 20 % (200) held a 30 mm paper cube with the old jaws.
 
 So `apply(value)` publishes at 10 Hz until the gripper's torque_limit readback equals the value
 (within 0.5), and gives up after `timeout_s`. The node lowers the limit at the hover (aborting
@@ -21,7 +21,7 @@ from std_msgs.msg import Float64MultiArray
 
 
 class GripperTorqueLimitHook:
-    def __init__(self, node, motion, grasp_limit=200.0, normal_limit=1000.0, topic="/gripper_torque_controller/commands",
+    def __init__(self, node, motion, grasp_limit=150.0, normal_limit=250.0, topic="/gripper_torque_controller/commands",
                  timeout_s=3.0, required=True):
         self.node, self.motion = node, motion
         self.grasp_limit, self.normal_limit = float(grasp_limit), float(normal_limit)
@@ -32,7 +32,7 @@ class GripperTorqueLimitHook:
         self.lowered = False
 
     def set_grasp_limit(self, value: float):
-        """Torque limit for the next grasp (per grip profile: paper 20 %, wood 45 %)."""
+        """Torque limit for the next grasp (per grip profile)."""
         self.grasp_limit = float(value)
         self.enabled = self.grasp_limit > 0
         if self.enabled and self.pub is None:

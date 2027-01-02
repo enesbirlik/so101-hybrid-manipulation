@@ -418,7 +418,7 @@ def make_node():
 
         def gripper_sync(self):
             """OPEN -> CLOSE once (empty jaws, closes to 0 deg, not into the stop): sync mark for the phone video."""
-            for pos, T in [(0.6, 0.8), (0.0, 0.8)]:
+            for pos, T in [(0.6, 1.2), (0.0, 1.2)]:
                 goal = self.FJT.Goal()
                 goal.trajectory.joint_names = ["gripper"]
                 goal.trajectory.points.append(self.Point(positions=[pos], velocities=[0.0], time_from_start=self.dur(T)))

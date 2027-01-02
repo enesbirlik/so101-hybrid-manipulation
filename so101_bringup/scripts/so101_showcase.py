@@ -31,7 +31,7 @@ DT = 0.02
 # how late each servo follows a moving goal (2026-12-22, best time shift of the first run): sent this much earlier
 DELAY = [0.13, 0.08, 0.12, 0.09, 0.16]
 VMAX, AMAX = 2.2, 14.0          # rad/s, rad/s^2 (ST3215 at 12 V: ~3 rad/s)
-HOME = (0.0, 0.27, 0.145, 45.0, 0.0, 12.0)      # pan deg, reach m, height m, pitch deg (90 = down), roll deg, gripper deg
+HOME = (0.0, 0.27, 0.145, 45.0, 0.0, 20.0)      # pan deg, reach m, height m, pitch deg (90 = down), roll deg, gripper deg
 
 
 def mj(s):
@@ -97,8 +97,8 @@ def choreography():
     p.to(0.7, pan=0, height=HOME[2])
     p.mark("claps")
     for _ in range(2):
-        p.to(0.3, grip=38)
-        p.to(0.3, grip=HOME[5])
+        p.to(0.7, grip=55)
+        p.to(0.7, grip=HOME[5])
     p.hold(0.3, stop=True)
     return p
 

@@ -26,6 +26,7 @@ import numpy as np
 
 ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
 LOOK_DEG = [0.0, -74.3, 41.4, 90.0, -85.0]   # the pick node's overview0
+LOOK_GRIP_DEG = 68.0                         # its search_gripper_deg
 
 
 def finite_difference_velocities(points, times):
@@ -79,13 +80,13 @@ def retreat_times(heights, total_s, slow=1.0, clear_h=0.035):
 
 def grip_held(measured_deg, hold_deg, margin_deg=2.0):
     """Empty jaws stop about 1 deg above their command (servo deadband); a cube keeps them well
-    above it (30 mm wooden cube: ~12 deg at a hold command of ~8.5)."""
+    above it (30 mm cube: ~70 deg at a hold command of 62)."""
     return measured_deg > hold_deg + margin_deg
 
 
-def grip_state(measured_deg, hold_deg, max_deg=13.5, margin_deg=2.0):
+def grip_state(measured_deg, hold_deg, max_deg=73.5, margin_deg=2.0):
     """'empty', 'held', or 'skewed': jaws stopped wider than a square grip of the cube allows (30 mm cube
-    held face to face: 11.6-12.9 deg). A cube caught across an edge stopped the jaws at 14.8 deg
+    held face to face: ~70 deg). A cube caught across an edge stopped the old jaws ~2.5 mm wider
     and fell out in the carry, 2 of 3 times (2026-12-11)."""
     if not grip_held(measured_deg, hold_deg, margin_deg):
         return "empty"
@@ -102,24 +103,20 @@ def main():
                          "the path is checked) and save it; the fast chain adds it to its commands")
     ap.add_argument("--no-bias", action="store_true", help="ignore the saved calibration")
     ap.add_argument("--scale", type=float, default=1.0, help="time scale of the chain (2 = half speed)")
-    ap.add_argument("--hold-deg", type=float, default=8.5, help="gripper command while holding (torque-limited)")
-    ap.add_argument("--open-deg", type=float, default=30.0)
-    ap.add_argument("--torque", type=float, default=300.0, help="gripper torque limit during the grasp, 0.1 %%")
+    ap.add_argument("--hold-deg", type=float, default=62.0, help="gripper command while holding (torque-limited)")
+    ap.add_argument("--open-deg", type=float, default=119.0)
+    ap.add_argument("--torque", type=float, default=180.0, help="gripper torque limit during the grasp, 0.1 %%")
     ap.add_argument("--hover-deg", type=float, default=2.0,
                     help="the descent starts once every joint is this near the hover pose and still")
     ap.add_argument("--arrive-deg", type=float, default=2.5, help="close / open when every arm joint is this near the pose")
-    ap.add_argument("--max-grip-deg", type=float, default=13.5,
-                    help="jaws stopped wider than this = the cube is caught across an edge (30 mm cube: 11.6-12.9 deg square)")
+    ap.add_argument("--max-grip-deg", type=float, default=73.5,
+                    help="jaws stopped wider than this = the cube is caught across an edge (30 mm cube: ~70 deg square)")
     ap.add_argument("--retries", type=int, default=1, help="new attempts (fresh LOOK detection) after a skewed grip")
-    ap.add_argument("--release-back-mm", type=float, default=0.0,
-                    help="the jaws back off this far toward the fixed jaw before rising off the placed cube. 4 mm "
-                         "dragged the cube along with the fixed jaw by 10-21 mm in the fast chain; 0 gave 2-7 mm "
-                         "(camera, cube in the jaws vs after the release, 2026-12-12)")
     ap.add_argument("--release-slow", type=float, default=1.0,
                     help="the hand leaves the placed cube this many times slower until the jaw tips are 3.5 cm up "
-                         "(1 = as before). In sim the wrist's lag at full speed swings the fixed jaw into the cube; "
+                         "(1 = as before). In sim the wrist's lag at full speed swung the old fixed jaw into the cube; "
                          "to be measured on the real arm")
-    ap.add_argument("--release-deg", type=float, default=20.0,
+    ap.add_argument("--release-deg", type=float, default=91.0,
                     help="the hand leaves the placed cube only after the jaws opened this far")
     ap.add_argument("--closeup-s", type=float, default=0.6,
                     help="look at the cube again from the hover stop for up to this long and re-aim the descent "
@@ -128,12 +125,12 @@ def main():
                     help="frames taken earlier than this after the hover stop are not used (motion blur)")
     ap.add_argument("--closeup-min-shift-mm", type=float, default=2.0, help="re-aim only when the close-up moved more")
     ap.add_argument("--clear-cm", type=float, default=6.5,
-                    help="refuse a target with another cube's centre closer than this (the fixed jaw needs room "
+                    help="refuse a target with another cube's centre closer than this (the fingers need room "
                          "beside the cube: a neighbour 7 cm off got the placed cube dragged against it, 2026-12-12)")
     ap.add_argument("--probe-release", action="store_true",
                     help="debug: look at the cube on the table before opening the jaws (adds ~0.5 s)")
     ap.add_argument("--preclose-deg", type=float, default=0.0,
-                    help="jaws close to this on the last part of the way down (0 = off). 20 (~40 mm, 5 mm each side of a "
+                    help="jaws close to this on the last part of the way down (0 = off). ~40 mm (5 mm each side of a "
                          "30 mm cube) saved ~0.3 s but, with the 5-9 mm position error of the untrimmed chain, landed a jaw on "
                          "the cube's edge: grips caught across an edge in most runs (2026-12-11)")
     a = ap.parse_args()
@@ -270,7 +267,7 @@ def main():
             time.sleep(0.005)
         return False
 
-    def jaws_settled(tmax=0.5, still_deg=0.15, window=0.04):
+    def jaws_settled(tmax=2.0, still_deg=0.15, window=0.04):
         """the gripper has stopped moving (on the cube or on its command)"""
         end, last, t_last = time.time() + tmax, grip.get("deg", 0.0), time.time()
         while time.time() < end:
@@ -309,8 +306,8 @@ def main():
         wait_done(grip_to(a.open_deg, 0.4), 3)
         points, prev = [], q_arm()
         for xy in calibration_grid():
-            hi = pl.solve(np.array(xy), 0.08, None, grip_rad, 0.5, roll_hint=0.0, roll_weight=0.05)
-            lo = pl.solve(np.array(xy), 0.05, None, grip_rad, 0.5, roll_hint=hi.roll, seeds=[hi.q], roll_weight=0.05)
+            hi = pl.solve(np.array(xy), 0.08, None, roll_hint=0.0, roll_weight=0.05)
+            lo = pl.solve(np.array(xy), 0.05, None, roll_hint=hi.roll, seeds=[hi.q], roll_weight=0.05)
             if max(hi.pos_err_mm, lo.pos_err_mm) > 3.0:
                 print(f"  ({xy[0] * 100:.0f}, {xy[1] * 100:.0f}) cm: out of reach, skipped", flush=True)
                 continue
@@ -370,6 +367,8 @@ def main():
         if np.max(np.abs(np.degrees(q_arm() - look))) > 3.0:
             T = max(1.5, float(np.max(np.abs(q_arm() - look))) / 0.8)
             wait_done(arm_goal([look], [T]), T + 5)
+        if grip.get("deg", 0.0) > LOOK_GRIP_DEG + 5.0:       # open fingers hide cubes 18 cm out
+            wait_done(grip_to(LOOK_GRIP_DEG, 0.8), 3)
         time.sleep(0.4)
         det.clear()
         t_end = time.time() + 3.0
@@ -387,11 +386,11 @@ def main():
         m = ArmModel()
         pl = GraspPlanner(m)
         pick, why = pl.plan_cube(det["xy"], det["yaw"], math.radians(a.open_deg), hover_h=0.06, hover_min_h=0.05,
-                                 grasp_h=0.011)
+                                 grasp_h=0.006)
         if pick is None:
             raise SystemExit(f"no grasp for {cube}: {why}")
         place, why = pl.plan_cube(np.array([a.x, a.y]) / 100, 0.0, math.radians(a.hold_deg), hover_h=0.07,
-                                  hover_min_h=0.05, grasp_h=0.015)
+                                  hover_min_h=0.05, grasp_h=0.010)
         if place is None:
             raise SystemExit(f"no place pose at ({a.x}, {a.y}) cm: {why}")
         c1 = m.path_clearance(q_arm(), pick.hover.q, math.radians(a.open_deg))
@@ -423,6 +422,8 @@ def main():
         # cube's near edge from above (seen by the user, 2026-12-11).
         arm_goal([pick.hover.q], [0.6 * S])
         arrive(pick.hover.q, a.hover_deg, 0.6 + S, window=0.02)
+        if not jaws_open(a.open_deg - 8.0, 3.0):      # 50 deg more to turn than the old jaws: slower than the arm
+            raise SystemExit("the jaws did not open over the cube: not going down")
         mark("over cube")
         first = 0.3 * S / nd
         if a.closeup_s > 0:
@@ -441,7 +442,7 @@ def main():
                     yaw2 = det["yaw"]
                 if a.closeup_min_shift_mm < shift <= 40.0:
                     re, why = pl.plan_cube(xy2, yaw2, math.radians(a.open_deg), hover_h=0.06, hover_min_h=0.05,
-                                           grasp_h=0.011)
+                                           grasp_h=0.006)
                     if re is not None:
                         pick = re
                         b_pick = bias_at(bias_points, xy2)
@@ -466,7 +467,7 @@ def main():
         # --- carry with a grip check on the way ---
         pdown = [np.asarray(r.q) + b_place for r in place.descent]
         npd = len(pdown)
-        carry = arm_goal([pick.hover.q, place.hover.q], [0.25 * S, 0.75 * S])     # stops over the target
+        arm_goal([pick.hover.q, place.hover.q], [0.25 * S, 0.75 * S])     # stops over the target
         time.sleep(0.2 * S)
         g = grip.get("deg", 0.0)
         out["grip_deg"] = round(g, 2)
@@ -477,8 +478,8 @@ def main():
             arm_goal([pick.hover.q] + down, [0.25 * S] + [0.25 * S + 0.3 * S * (k + 1) / nd for k in range(nd)])
             arrive(pick.grasp.q, a.arrive_deg, 1.0 + S)
             grip_to(a.open_deg, 0.15 * S)
-            jaws_open(a.release_deg, 0.6)
-            up = pl.backed_retreat(pick, math.radians(a.open_deg), a.release_back_mm / 1000, 0.035)
+            jaws_open(a.release_deg, 1.5)
+            up = pick.retreat_poses()
             wait_done(arm_goal(up, [0.35 * S * (k + 1) / len(up) for k in range(len(up))]), 5)
             out.update(ok=False, regrip=True, why=f"jaws at {g:.1f} deg (> {a.max_grip_deg}): caught across an edge, "
                                                   "put back", steps=log)
@@ -497,12 +498,8 @@ def main():
         time.sleep(0.2 * S)
         ok = arrive(place.grasp.q, a.arrive_deg, 0.8 + 1.0 * S)
         mark("at target" if ok else "at target (late)")
-        # where the cube is let go: between the jaw tips (measured joints), and which way the fixed jaw sits
-        qr = q_arm()
-        fx, mv = m.tips(qr, math.radians(grip.get("deg", a.hold_deg)))[1:]
-        u = (fx - mv)[:2] / max(1e-9, float(np.linalg.norm((fx - mv)[:2])))
-        out["release_gap_cm"] = [round(float(v) * 100, 2) for v in ((fx + mv) / 2)[:2]]
-        out["fixed_jaw_dir"] = [round(float(v), 3) for v in u]
+        # where the cube is let go: between the finger tips (measured joints)
+        out["release_gap_cm"] = [round(float(v) * 100, 2) for v in m.tip(q_arm())[:2]]
         # Release: the jaws must be clear of the cube before the hand moves, and the hand leaves straight
         # up along the descent line. Leaving at once, in one joint-space move, swept the half-open jaws
         # sideways and pushed the cube up to 1.4 cm off its target (user, 2026-12-11).
@@ -510,9 +507,9 @@ def main():
             seen = close_up(time.time() + 0.15, 1.0)
             out["held_seen_cm"] = None if seen is None else [round(float(v) * 100, 1) for v in seen[0]]
         grip_to(a.open_deg, 0.15 * S)
-        opened = jaws_open(a.release_deg, 0.6)
+        opened = jaws_open(a.release_deg, 1.5)
         mark("released" if opened else "released (late)")
-        up = pl.backed_retreat(place, math.radians(a.open_deg), a.release_back_mm / 1000, 0.035)
+        up = place.retreat_poses()
         hs = [float(m.tip(q)[2]) - m.table_z for q in [place.grasp.q] + up]
         code = wait_done(arm_goal(up, retreat_times(hs, 0.35 * S, a.release_slow)), 5)
         mark("done")
@@ -524,7 +521,7 @@ def main():
             if seen is not None:
                 out["placed_seen_cm"] = [round(float(v) * 100, 1) for v in seen[0]]
     finally:
-        tq.publish(Float64MultiArray(data=[1000.0]))
+        tq.publish(Float64MultiArray(data=[250.0]))
         if "ok" in out and not out.get("calibrated"):
             print(("OK" if out["ok"] else "MISS") + " | " +
                   " | ".join(f"{k} {v:.2f}s" for k, v in out.get("steps", [])) +

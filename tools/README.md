@@ -23,7 +23,7 @@ python3 tools/so101_calibrate.py off                   # torque off on every joi
 
 `zero` moves in stages: `elbow_flex` first, then `shoulder_lift`, then the rest (~18°/s, 100 % torque limit). Lifting first with the elbow folded swings the hand down into the table. If a joint stops getting closer to its goal for 0.5 s, every joint freezes in place and the stuck joint is reported.
 
-`calibrate` steps:
+`calibrate` steps (the `gripper` is different: close it by hand, press Enter; the closed position becomes 0° and the 64 mm of travel are set from there. Never push it to its open end: the racks leave the pinion at 70 mm and nothing stops them):
 
 Joint by joint, starting with every joint free (torque off):
 

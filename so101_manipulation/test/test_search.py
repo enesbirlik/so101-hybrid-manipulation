@@ -17,7 +17,7 @@ from so101_manipulation.kinematics import ArmModel, perception_config_dir, withi
 from so101_manipulation.timing import PhaseTimer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-SEARCH_GRIP = math.radians(12.0)
+SEARCH_GRIP = math.radians(68.0)
 
 
 def node_default(name):
@@ -49,11 +49,13 @@ def overview(model):
 
 
 def test_overview_covers_the_work_area(model, T_gc, cam, overview):
-    """ONE view sees >= 95 % of the cube positions 15-30 cm out, +-15 cm (2026-11-22: 99 %), the top
-    marker >= 15 px at the detector's 640 px and not behind the jaws."""
+    """ONE view sees most of the cube positions 15-30 cm out, +-15 cm, the top marker >= 15 px at the
+    detector's 640 px and not behind the jaws. 99 % with the old jaws; the parallel gripper hides more: 85 %,
+    and overview_pose() finds nothing better. The camera is off the arm (2027-01-01) and its hand-eye is the
+    old mount's: set the target again once it is back and calibrated."""
     assert len(overview) == 1
     f, mask, _ = view_coverage(model, T_gc, cam, overview[0], SEARCH_GRIP)
-    assert f >= 0.95, f
+    assert f >= 0.80, f
     # what it misses is next to the base (behind the jaws), never the far half
     nx = mask.shape[0]
     assert mask[nx // 2:].all()
@@ -70,7 +72,7 @@ def test_overview_pose_is_safe(model, T_gc, overview):
     for q in overview:
         assert within_limits(q, math.radians(85.0)) is None
         assert model.lowest(q, SEARCH_GRIP)[1] > 0.045           # transit clearance
-        assert model.lowest(q, math.radians(30.0))[1] > 0.045
+        assert model.lowest(q, math.radians(119.0))[1] > 0.045
         h = camera_pose(model, T_gc, q)[2, 3] - model.table_z
         assert 0.22 < h < 0.36, h
         assert math.degrees(q[3]) <= 90.5                         # wrist_flex 5 deg inside its limit

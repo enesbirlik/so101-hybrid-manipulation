@@ -71,8 +71,14 @@ JOINTS = [
     Joint(3, "elbow_flex", -96.8, 96.8, zero_from="upper", stop_deg=91.8),
     Joint(4, "wrist_flex", -95.0, 95.0),
     Joint(5, "wrist_roll", -157.2, 162.8),
-    Joint(6, "gripper", -10.0, 100.0, zero_from="lower"),  # closed = -10 deg
+    Joint(6, "gripper", 0.0, 135.35),  # parallel gripper: see plan_gripper
 ]
+# The parallel gripper's racks run off the pinion ~1690 ticks (70 mm) from closed, with no stop there: its range
+# is set from the closed position, never by pushing it to both ends.
+GRIPPER_CLOSED_TICK = 1000   # what the closed position reads after calibration
+GRIPPER_OPEN_TICKS = 1540    # 64 mm
+GRIPPER_SQUEEZE_TICKS = 28   # closed at 20 % torque goes this far past closed by hand (2027-01-01)
+GRIPPER_TORQUE = 250         # 0.1 %, as in so101.ros2_control.xacro
 
 
 class Abort(Exception):
@@ -148,8 +154,8 @@ def save_calibration(path, cal, port):
         "# (the offset is stored in each servo's EEPROM, address 31).",
         "#   joint_rad = direction * (ticks - zero) * 2*pi / 4096",
         "# zero is the pose held at Enter during calibration (the URDF zero pose);",
-        "# for elbow_flex and the gripper it comes from a hard stop (folded = +91.8 deg,",
-        "# closed = -10 deg).",
+        "# for elbow_flex it comes from a hard stop (folded = +91.8 deg); the gripper's is the",
+        "# closed position (0 deg).",
         "# direction is not measured: verify it against RViz before trusting it.",
         "joints:",
     ]
@@ -269,7 +275,7 @@ def cmd_calibrate(args):
                 try:
                     write_joint(bus, j, plan, cal)
                     save_calibration(args.file, cal, bus.port)
-                    bus.write_u16(j.id, fb.TORQUE_LIMIT, 1000)
+                    bus.write_u16(j.id, fb.TORQUE_LIMIT, GRIPPER_TORQUE if j.name == "gripper" else 1000)
                     bus.torque(j.id, True)
                 finally:
                     signal.signal(signal.SIGINT, sigint)
@@ -287,7 +293,9 @@ def cmd_calibrate(args):
 
 def track_joint(bus, j, locked):
     """Track one joint across the encoder wrap until Enter; the Enter pose is its zero."""
-    if j.zero_from:
+    if j.name == "gripper":
+        print("  Close the jaws by hand until the fingers touch, let go, and press Enter. Do not open them wide.")
+    elif j.zero_from:
         limit = stop_angle(j)
         print(f"  Move it by hand to BOTH ends and press Enter (the {j.zero_from} hard stop becomes {limit:+.1f}°).")
     else:
@@ -322,6 +330,8 @@ def stop_angle(j):
 def plan_joint(bus, j, t):
     """Homing offset and range. The offset makes the Enter pose read ~2048 (the middle of
     the range for joints whose zero comes from a hard stop), keeping both ends off the wrap."""
+    if j.name == "gripper":
+        return plan_gripper(bus, t)
     urdf_span = (j.urdf_upper - j.urdf_lower) * TICKS_PER_DEG
     if t.hi - t.lo < 0.3 * urdf_span:
         print(f"  ! range only {deg(t.hi - t.lo):.1f}°: move it to both ends first")
@@ -347,16 +357,29 @@ def plan_joint(bus, j, t):
     return offset, shift, zero, lo, hi
 
 
+def plan_gripper(bus, t):
+    """The Enter pose is closed (0 deg); opening raises the ticks (seen 2027-01-01)."""
+    old_offset = bus.read_homing_offset(6)
+    offset = wrap(old_offset + t.u - GRIPPER_CLOSED_TICK)
+    if abs(offset) > 2047:
+        print("  ! the homing offset does not fit in the servo: turn the horn on its spline")
+        return None
+    zero = GRIPPER_CLOSED_TICK
+    lo, hi = zero - GRIPPER_SQUEEZE_TICKS, zero + GRIPPER_OPEN_TICKS
+    print(f"  closed here = 0, range {deg(lo - zero):+.1f}° .. {deg(hi - zero):+.1f}°")
+    return offset, old_offset - offset, zero, lo, hi
+
+
 def write_joint(bus, j, plan, cal):
     offset, shift, zero, lo, hi = plan
     margin = round(LIMIT_MARGIN_DEG * TICKS_PER_DEG)
     old = (bus.read_homing_offset(j.id), bus.read_u16(j.id, fb.MIN_POSITION_LIMIT),
            bus.read_u16(j.id, fb.MAX_POSITION_LIMIT))
     expected = (bus.read_position(j.id) + shift) % fb.TICKS_PER_TURN
-    if hi - lo > 2 * margin:
-        # the gripper keeps its closed end: with the margin the servo stopped ~1.5 deg before the
-        # jaws met (jaw tips ~2 mm apart, nothing thin could be held)
-        write_eeprom(bus, j.id, offset, lo if j.name == "gripper" else lo + margin, hi - margin)
+    if j.name == "gripper":      # both ends are set with their margin already (plan_gripper)
+        write_eeprom(bus, j.id, offset, lo, hi)
+    elif hi - lo > 2 * margin:
+        write_eeprom(bus, j.id, offset, lo + margin, hi - margin)
     else:
         write_eeprom(bus, j.id, offset, 0, fb.TICKS_PER_TURN - 1)
     if abs(wrap(bus.read_position(j.id) - expected)) > 30:
@@ -404,12 +427,15 @@ def cmd_check(args):
 
 
 def hold_all(bus, joints):
-    """Torque on every joint where it is now, with the slow move profile and full torque."""
+    """Torque on every joint where it is now, with the slow move profile and full torque (the printed gripper:
+    never above GRIPPER_TORQUE, set before its torque goes on)."""
     for j in joints:
+        limit = min(MOVE_TORQUE * 10, GRIPPER_TORQUE) if j.name == "gripper" else MOVE_TORQUE * 10
         bus.write_u8(j.id, fb.ACCELERATION, MOVE_ACC)
         bus.write_u16(j.id, fb.GOAL_SPEED, MOVE_SPEED)
+        bus.write_u16(j.id, fb.TORQUE_LIMIT, limit)
         bus.torque(j.id, True)
-        bus.write_u16(j.id, fb.TORQUE_LIMIT, MOVE_TORQUE * 10)
+        bus.write_u16(j.id, fb.TORQUE_LIMIT, limit)
 
 
 def move_joints(bus, cal, joints, target):

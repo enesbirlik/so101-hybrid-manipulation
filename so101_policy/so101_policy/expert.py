@@ -26,17 +26,17 @@ from so101_manipulation.grasp import WEIGHT_TILTED, GraspPlan, GraspPlanner
 
 @dataclass
 class ExpertParams:
-    open_deg: float = 30.0           # as so101_fast_pick
-    hold_deg: float = 8.5
+    open_deg: float = 119.0          # as so101_fast_pick
+    hold_deg: float = 62.0
     hover_h: float = 0.06
     hover_min_h: float = 0.05
-    grasp_h: float = 0.011
+    grasp_h: float = 0.006
     place_hover_h: float = 0.07
-    place_h: float = 0.015
+    place_h: float = 0.010
     edge_m: float = 0.030            # cube
-    tip_margin_m: float = 0.012      # a jaw tip passes the cube at least this far off
+    tip_margin_m: float = 0.016      # the middle of a finger tip passes the cube at least this far off (30 mm wide)
     table_margin_m: float = 0.008    # lowest point of the arm on a free path
-    rise_h: float = 0.055            # the jaw tips rise to this before moving sideways near the cube
+    rise_h: float = 0.055            # the finger tips rise to this before moving sideways near the cube
     direct_xy_m: float = 0.006       # gap this well over the cube ...
     direct_yaw_deg: float = 8.0      # ... and turned this well: straight on down from here
     speed_deg_s: float = 60.0        # fastest joint on the free legs (the demos' speed at scale 1.5)
@@ -64,10 +64,10 @@ class PickPlan:
 
 
 def gap_point(model, q, grip):
-    """(middle of the jaw gap xy, height of the fixed tip above the table) as GraspPlanner.solve aims them."""
-    _, fixed, moving = model.tips(q, grip)
-    mid = (fixed + moving) / 2
-    return np.array([mid[0], mid[1], fixed[2] - model.table_z])
+    """(middle of the jaw gap xy, height of the finger tips above the table) as GraspPlanner.solve aims them."""
+    _, right, left = model.tips(q, grip)
+    mid = (right + left) / 2
+    return np.array([mid[0], mid[1], mid[2] - model.table_z])
 
 
 class Expert:
@@ -80,11 +80,11 @@ class Expert:
         return max(self.p.min_leg_s, math.degrees(float(np.max(np.abs(np.asarray(b) - np.asarray(a))))) / self.p.speed_deg_s)
 
     def cube_gap(self, q, grip, cube_xy):
-        """Horizontal distance [m] of the nearer jaw tip from the cube's faces' circle, inf when both tips are
+        """Horizontal distance [m] of the nearer finger tip from the cube's faces' circle, inf when both tips are
         above the cube's top."""
-        _, fixed, moving = self.m.tips(q, grip)
+        _, right, left = self.m.tips(q, grip)
         top = self.m.table_z + self.p.edge_m + 0.005
-        d = [float(np.linalg.norm(t[:2] - cube_xy)) - self.p.edge_m / math.sqrt(2) for t in (fixed, moving) if t[2] < top]
+        d = [float(np.linalg.norm(t[:2] - cube_xy)) - self.p.edge_m / math.sqrt(2) for t in (right, left) if t[2] < top]
         return min(d) if d else math.inf
 
     def blocked(self, a, b, grip, cube_xy=None, n=25):
@@ -99,9 +99,9 @@ class Expert:
         return ""
 
     def rise(self, q, grip, to_h=None):
-        """Joint path straight up from q until the fixed tip is `to_h` over the table ([] = already there), or None.
-        At the edge of the reach the jaws may lean on the way up."""
-        for lean_weight in (WEIGHT_TILTED, WEIGHT_TILTED / 10):
+        """Joint path straight up from q until the finger tips are `to_h` over the table ([] = already there), or None.
+        At the edge of the reach the jaws keep the lean they have: straightening there swings the wrist 23-39 deg."""
+        for lean_weight in (WEIGHT_TILTED, 0.0):
             up = self._rise(q, grip, self.p.rise_h if to_h is None else to_h, lean_weight)
             if up is not None:
                 return up
@@ -113,9 +113,9 @@ class Expert:
         lo = self.pl.lo + 1e-3
         hi = self.pl.hi - 1e-3
         for z in list(np.arange(h + 0.01, to_h, 0.01)) + ([to_h] if h < to_h - 1e-3 else []):
-            r = self.pl.solve((x, y), z, None, grip, 0.5, lean_weight, roll_hint=float(prev[4]),
+            r = self.pl.solve((x, y), z, None, lean_weight, roll_hint=float(prev[4]),
                               seeds=[np.clip(prev, lo, hi)], roll_weight=0.5)
-            if r.pos_err_mm > 6.0 or np.max(np.abs(r.q - prev)) > math.radians(25):
+            if r.pos_err_mm > 6.0 or np.max(np.abs(r.q - prev)) > math.radians(12):
                 return None
             out.append(r.q)
             prev = r.q

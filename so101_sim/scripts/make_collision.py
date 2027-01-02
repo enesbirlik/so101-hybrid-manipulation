@@ -16,7 +16,7 @@ import trimesh
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from so101_sim.scene import CACHE  # noqa: E402
 
-MESHES = ["moving_jaw_so101_v1", "wrist_roll_follower_so101_v1"]   # moving jaw; fixed jaw on gripper_link
+MESHES = ["pg_finger_scoop_left", "pg_finger_scoop_right", "pg_body"]   # the two fingers; the body on gripper_link
 
 
 def mesh_dir():

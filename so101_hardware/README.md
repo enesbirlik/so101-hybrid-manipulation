@@ -34,7 +34,7 @@ Set as `<param>` in the `<hardware>` block of [`so101.ros2_control.xacro`](../so
 | `calibration_file` | `so101_bringup/config/so101_calibration.yaml` | Joint calibration |
 | `torque_limit` | `1000` | Per joint or hardware level. Integer 0..1000, 0.1 % units (1000 = 100 %). Written to RAM register 48 on activation, before the torque comes on, so it is reset on every activation. Also the ceiling of the runtime `torque_limit` command (see below). 70 % cannot hold the arm horizontal: do not lower it on the arm joints. A value outside 0..1000 or not an integer stops the start-up |
 | `acceleration` | `0` | 100 step/s² units, 0 = no servo-side limit (the trajectory controller shapes the motion) |
-| `goal_speed` | `0` | step/s, 0 = no servo-side limit |
+| `goal_speed` | `0` | step/s, 0 = no servo-side limit. Both are written again after the torque comes on: with the torque off the servo ignores a 0 and keeps the last tool's limits |
 | `max_bus_failures` | `5` | Consecutive failed reads before an error |
 | `p_coefficient`, `d_coefficient`, `i_coefficient` | `16`, `32`, `0` | Position loop gains, LeRobot's values for the SO-100/101. The factory P of 32 made the arm shake under MoveIt. They are written on activation with the EEPROM lock on, so they only change RAM: the factory values return after a power cycle. Also the fallback of the runtime gains (below) |
 | `p_min`, `p_max`, `i_max` | `16`, `32`, `0` | Bounds of the runtime P / I commands (joint or hardware level). `i_max` 0 = runtime I off. The joint's `p_coefficient` / `i_coefficient` must lie inside them, or the start-up stops |
@@ -79,15 +79,15 @@ A joint that declares a `torque_limit` command interface (the xacro does it for 
 - `so101_bringup`'s `gripper_torque_controller` (ForwardCommandController) writes it:
 
 ```bash
-ros2 topic pub --once /gripper_torque_controller/commands std_msgs/msg/Float64MultiArray "{data: [250.0]}"   # 25 % for the grasp
-ros2 topic pub --once /gripper_torque_controller/commands std_msgs/msg/Float64MultiArray "{data: [1000.0]}"  # back to the parameter
+ros2 topic pub --once /gripper_torque_controller/commands std_msgs/msg/Float64MultiArray "{data: [150.0]}"   # 15 % for the grasp
+ros2 topic pub --once /gripper_torque_controller/commands std_msgs/msg/Float64MultiArray "{data: [250.0]}"   # back to the parameter
 ```
 
 A grasp node lowers it before the close goal and restores it after releasing. Restore it only once the jaw is no longer commanded into the object (open, or hold at the measured angle), or the full torque comes back on the object.
 
 Why a joint command interface rather than a GPIO: the limit belongs to one servo, like the `torque_limit` parameter, and `forward_command_controller` can claim it per joint. The `torque/enable` GPIO is a GPIO because it switches all servos at once.
 
-The value to use comes from the characterisation run (`so101_bringup/scripts/so101_gripper_squeeze.py`, `--torque-limits 1000,500,300`), not measured yet. A lower gripper `torque_limit` parameter (e.g. `joint_torque_limits = dict(gripper=500)`) would also bound the empty close against the jaw stop.
+The value to use comes from the characterisation run (`so101_bringup/scripts/so101_gripper_squeeze.py`, `--torque-limits 250,200,150`), not measured yet for the parallel gripper. Its `torque_limit` parameter is 250 (`joint_torque_limits = dict(gripper=250)` in the xacro): the printed racks are calculated for about 27 %, and the ceiling also bounds an empty close against the stop.
 
 ## Gains at runtime (gain scheduler)
 

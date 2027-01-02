@@ -1,7 +1,8 @@
 <?xml version="1.0"?>
 <!-- Wrist camera mount + camera, extracted from TheRobotStudio/SO-ARM100 @ a758567,
      Simulation/SO101/so101_new_calib_camera.urdf (Apache-2.0). Modification: wrapped in a
-     xacro macro, mesh paths changed to package://. See ../ATTRIBUTION.md. -->
+     xacro macro, mesh paths changed to package://, mount turned 180 deg about the roll axis
+     with the parallel gripper (2027-01-02). See ../ATTRIBUTION.md. -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:macro name="so101_wrist_camera" params="parent:=gripper_link">
 
@@ -53,7 +54,7 @@
 
     <!-- Joint from gripper to wrist_camera_mount -->
     <joint name="wrist_camera_mount_joint" type="fixed">
-      <origin xyz="-0.0150 0.0240 -0.0315" rpy="-1.5708 -0.0008 -1.5708"/>
+      <origin xyz="0.0150 -0.0240 -0.0315" rpy="-1.5708 -0.0008 1.5708"/>
       <parent link="${parent}"/>
       <child link="wrist_camera_mount_link"/>
     </joint>

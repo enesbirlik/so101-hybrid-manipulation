@@ -12,10 +12,10 @@ With the object (e.g. a 30 mm paper cube) held between the open jaws, for each t
   4. squeeze: command contact - d for each d in --depths, hold --dwell-s, record the mean
      measured angle, lag, load and current over the last --sample-s;
   5. open to --start-deg again.
-The torque limit is set back to 1000 (clamped to the gripper's torque_limit parameter) at the
-end, also on Ctrl+C. Jaw model (2026-11-21, valid <= 30 deg): gap = 13 mm + 1.35 mm/deg * angle,
-so a 30 mm cube touches at about 12.6 deg; the empty gripper closes to about -9 deg. The hardware
-clamps commands to the calibrated range (gripper >= -10 deg).
+The torque limit is set back to 250 (clamped to the gripper's torque_limit parameter) at the
+end, also on Ctrl+C. Jaw model (parallel gripper, by design): gap between the finger ribs =
+-3 mm + 0.4712 mm/deg * angle, so a 30 mm cube touches at about 70 deg; the empty gripper closes to about
+-2.5 deg. The hardware clamps commands to the calibrated range (-2.5 .. 135 deg).
 
 Goes through ros2_control only (gripper_controller action, gripper_torque_controller topic,
 /joint_states, /dynamic_joint_states, /gripper_controller/controller_state); it never opens the
@@ -48,15 +48,15 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 JOINT = "gripper"
 OUT_DIR = Path.home() / "so101_data" / "gripper"
-JAW_GAP_MM_AT_0 = 13.0     # 2026-11-21 ruler fit
-JAW_MM_PER_DEG = 1.35
-MIN_CMD_DEG = -10.0        # calibrated range_min of the gripper
+JAW_GAP_MM_AT_0 = -3.0     # between the ribs (so101_manipulation grasp.GripperModel)
+JAW_MM_PER_DEG = 0.4712
+MIN_CMD_DEG = -2.5         # calibrated range_min of the gripper
 SQUEEZE_FLOOR_MM = 1.5     # never command a jaw gap narrower than the object minus this (crushed a
                            # 30 mm paper cube on 2026-11-22 closing to -10 deg at full torque)
 LIMIT_TIMEOUT_S = 3.0      # the torque limit readback must match within this, or abort
 BASELINE_S = (1.5, 0.3)    # lag baseline: median over [now - 1.5 s, now - 0.3 s]
 ONSET_LAG_DEG = 0.3        # the contact began where the lag was last this close to the baseline
-OPEN_SPEED_DEG_S = 15.0
+OPEN_SPEED_DEG_S = 30.0
 
 
 def expected_contact_deg(object_mm):
@@ -268,13 +268,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--object-mm", type=float, default=30.0, help="object width, for the expected contact (default 30)")
     parser.add_argument("--start-deg", type=float, default=None,
-                        help="open angle to start from (default: expected contact + 6 deg, at most 30)")
+                        help="open angle to start from (default: expected contact + 25 deg, at most 130)")
     parser.add_argument("--end-deg", type=float, default=None,
                         help="close no further than this (default and minimum: the angle for object width - 1.5 mm)")
-    parser.add_argument("--speed-deg-s", type=float, default=2.0, help="closing speed (default 2)")
-    parser.add_argument("--depths", type=depths, default=[1, 2, 3, 4], help="squeeze depths past contact, deg (default 1,2,3,4)")
-    parser.add_argument("--torque-limits", type=limits, default=[1000],
-                        help="gripper torque limits to test, 0.1 %% units, e.g. 1000,500,300 (default 1000)")
+    parser.add_argument("--speed-deg-s", type=float, default=6.0, help="closing speed (default 6)")
+    parser.add_argument("--depths", type=depths, default=[1, 2, 3], help="squeeze depths past contact, deg (default 1,2,3)")
+    parser.add_argument("--torque-limits", type=limits, default=[150],
+                        help="gripper torque limits to test, 0.1 %% units, e.g. 250,200,150 (default 150)")
     parser.add_argument("--contact-lag-deg", type=float, default=1.0, help="lag rise over the baseline = contact (default 1.0)")
     parser.add_argument("--dwell-s", type=float, default=1.5, help="hold time per squeeze step (default 1.5)")
     parser.add_argument("--sample-s", type=float, default=0.5, help="averaging window at the end of a hold (default 0.5)")
@@ -283,7 +283,7 @@ def main():
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     expected = expected_contact_deg(args.object_mm)
     if args.start_deg is None:
-        args.start_deg = min(30.0, expected + 6.0)
+        args.start_deg = min(130.0, expected + 25.0)
     floor = floor_deg(args.object_mm)
     if args.end_deg is None:
         args.end_deg = floor
@@ -331,7 +331,7 @@ def main():
                 time.sleep(0.5)
             except Exception as e:  # noqa: BLE001 - the limit is restored either way
                 node.get_logger().error(f"could not hold the gripper: {e}")
-        node.set_limit(1000.0)   # clamped to the torque_limit parameter by the hardware
+        node.set_limit(250.0)   # clamped to the torque_limit parameter by the hardware
         time.sleep(0.2)
         if log is not None:
             log.close()

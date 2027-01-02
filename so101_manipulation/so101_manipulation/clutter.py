@@ -7,8 +7,8 @@ was (47 - 15 = 32 mm). The planner now treats the other cubes it knows as obstac
 - Every other cube is an upright box: its square footprint (edge, yaw) from the table up to its
   top (a stacked cube's top is n edges up).
 - The hand's footprint at one arm pose and gripper angle: the mesh points of the jaws and the
-  wrist camera (`CLUTTER_LINKS`, gripper_link = body + fixed jaw) that lie below the obstacle's
-  top + margin, projected on the table, one convex hull per link (the two jaws separately, so the
+  wrist camera (`CLUTTER_LINKS`) that lie below the obstacle's
+  top + margin, projected on the table, one convex hull per link (the two fingers separately, so the
   gap between them stays free). Only the part of the hand low enough to touch the box counts,
   so a jaw passing over a cube is fine.
 - Clearance = the smallest 2-D distance between those hulls and the obstacle's square, over every
@@ -27,9 +27,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .kinematics import ArmModel, link_vertices
+from .kinematics import FINGERS, ArmModel, link_vertices
 
-CLUTTER_LINKS = ("gripper_link", "moving_jaw_so101_v1_link", "wrist_camera_mount_link", "wrist_camera_link")
+CLUTTER_LINKS = ("gripper_link", *FINGERS, "wrist_camera_mount_link", "wrist_camera_link")
 REACH_M = 0.16      # obstacles farther than this from the target (centre to centre) cannot meet the hand
 
 
@@ -263,18 +263,14 @@ def refusal(what, xy, accepts, margin, min_deg):
             + (f", also with the jaws opened only to {min_deg:.1f} deg" if len(accepts) > 1 else ""))
 
 
-def could_clear(footprint, plans, obstacles, open_deg, from_deg, margin, slack=0.002):
-    """Can a smaller opening `open_deg` clear where `plans` (rejected at `from_deg`) did not? Checks the
-    same arm poses at the smaller angle: re-planned, the hand moves by at most half the change of the
-    jaw gap (the gap midpoint stays on the cube), so a clearance below margin - that - slack is hopeless."""
-    if not plans:
-        return True
-    shift = abs(from_deg - open_deg) * 1.35e-3 / 2 + slack
-    for p in plans:
-        c, *_ = footprint.clearance(p.poses(), math.radians(open_deg), obstacles, margin)
-        if c >= margin - shift:
-            return True
-    return False
+def narrower(plans, accept):
+    """The best of `plans` (rejected at a wider opening) that `accept` takes at a smaller one, or None. The tool
+    point is the middle of the gap, so planning again would give the same arm poses; and narrower jaws come
+    no nearer to the table. Least lean first, then the smallest |wrist roll|, as the planner chooses."""
+    for p in sorted(plans, key=lambda p: (round(abs(p.grasp.lean_deg)), abs(p.grasp.roll))):
+        if accept(p)[0]:
+            return p
+    return None
 
 
 def plan_among(plan_fn, footprint, obstacles, open_deg, min_deg, margin, edge=0.03):
@@ -283,10 +279,11 @@ def plan_among(plan_fn, footprint, obstacles, open_deg, min_deg, margin, edge=0.
     (plan with plan.open_deg, '', accepts) or (None, why, accepts)."""
     accepts, msg = [], ""
     for o in openings(open_deg, min_deg, obstacles):
-        if accepts and not could_clear(footprint, accepts[-1].stats["plans"], obstacles, o, open_deg, margin):
-            continue                # cheap check: the hand would still be far too close (saves a full plan)
         acc = make_accept(footprint, obstacles, [o], margin, edge) if obstacles else None
-        plan, msg = plan_fn(o, acc)
+        if accepts:
+            plan = narrower(accepts[0].stats["plans"], acc)
+        else:
+            plan, msg = plan_fn(o, acc)
         if acc is not None:
             accepts.append(acc)
         if plan is not None:
