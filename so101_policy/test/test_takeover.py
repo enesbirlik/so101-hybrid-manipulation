@@ -14,7 +14,7 @@ from so101_policy.takeover import Takeover  # noqa: E402
 LOOK = np.radians([0.0, -74.3, 41.4, 90.0, -85.0])
 CUBE = (0.22, -0.05, 0.015, math.radians(10))
 TARGET = (0.26, -0.12)
-OPEN = math.radians(30.0)
+OPEN = math.radians(119.0)
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +23,7 @@ def ex():
 
 
 def over_cube(ex, dx=0.0, dy=0.0, h=0.06, yaw=CUBE[3]):
-    plan, why = ex.pl.plan_cube((CUBE[0] + dx, CUBE[1] + dy), yaw, OPEN, hover_h=h, hover_min_h=h, grasp_h=0.011)
+    plan, why = ex.pl.plan_cube((CUBE[0] + dx, CUBE[1] + dy), yaw, OPEN, hover_h=h, hover_min_h=h, grasp_h=0.006)
     assert plan is not None, why
     return plan
 
@@ -42,7 +42,7 @@ def tips_clear_of_cube(ex, start, paths, grip=OPEN):
 
 
 def test_from_the_look_pose(ex):
-    pp, why = ex.pick(LOOK, 29.0, CUBE[:2], CUBE[3])
+    pp, why = ex.pick(LOOK, 118.5, CUBE[:2], CUBE[3])
     assert pp is not None, why
     assert [p.name for p in pp.paths] == ["approach", "descend"] and pp.entry == 0
 
@@ -50,16 +50,16 @@ def test_from_the_look_pose(ex):
 def test_hanging_right_over_the_cube_goes_straight_down(ex):
     plan = over_cube(ex)
     k = 2
-    pp, _ = ex.pick(plan.descent[k].q, 29.0, CUBE[:2], CUBE[3])
+    pp, _ = ex.pick(plan.descent[k].q, 118.5, CUBE[:2], CUBE[3])
     assert pp.entry > 0
     z = [gap_point(ex.m, q, OPEN)[2] for p in pp.paths for q in p.points]
     assert max(z) < plan.heights[k] and z == sorted(z, reverse=True)
-    assert z[-1] == pytest.approx(0.011, abs=0.002)
+    assert z[-1] == pytest.approx(0.006, abs=0.002)
 
 
 def test_a_hand_low_beside_the_cube_rises_first(ex):
     q = over_cube(ex, dy=0.045).grasp.q              # a jaw tip stands next to the cube
-    pp, why = ex.pick(q, 29.0, CUBE[:2], CUBE[3])
+    pp, why = ex.pick(q, 118.5, CUBE[:2], CUBE[3])
     assert pp is not None, why
     assert pp.paths[0].name == "rise"
     tips_clear_of_cube(ex, q, pp.paths)
@@ -70,44 +70,44 @@ def test_place_goes_up_before_it_moves_sideways(ex):
     pp, why = ex.place(q, TARGET)
     assert pp is not None, why
     assert [p.name for p in pp.paths] == ["rise", "carry", "descend"]
-    end = gap_point(ex.m, pp.paths[-1].end, math.radians(8.5))
+    end = gap_point(ex.m, pp.paths[-1].end, math.radians(62.0))
     assert np.allclose(end[:2], TARGET, atol=0.003)
 
 
 def test_lift_and_rise_at_the_edge_of_the_reach(ex):
     """30.5 cm out: a vertical rise does not exist there (smoke run 2026-12-24)."""
-    plan, _ = ex.pl.plan_cube((0.313, -0.054), 0.15, OPEN, hover_h=0.06, hover_min_h=0.05, grasp_h=0.011)
+    plan, _ = ex.pl.plan_cube((0.313, -0.054), 0.15, OPEN, hover_h=0.06, hover_min_h=0.05, grasp_h=0.006)
     assert ex.place(plan.grasp.q, TARGET, plan)[0] is not None
-    up = ex.rise(plan.grasp.q, math.radians(12.0))
-    assert up and gap_point(ex.m, up[-1], math.radians(12.0))[2] > 0.05
+    up = ex.rise(plan.grasp.q, math.radians(69.0))
+    assert up and gap_point(ex.m, up[-1], math.radians(69.0))[2] > 0.05
 
 
 class FakeArm:
-    """Follows every trajectory exactly on a fake clock; the jaws stall at 12.4 deg when the cube is between them.
-    Closing draws the cube ~1.5 cm toward the fixed jaw, as the real jaws do."""
+    """Follows every trajectory exactly on a fake clock; the jaws stall at 70 deg when the cube is between them.
+    Closing centres the cube between the fingers."""
 
-    def __init__(self, ex, q, grip=29.0, cube=CUBE[:2], slips=0):
+    def __init__(self, ex, q, grip=118.5, cube=CUBE[:2], slips=0):
         self.ex, self.t, self.cube, self.slips = ex, 0.0, np.array(cube), slips
         self._q, self.traj = np.array(q, float), None
         self.g, self.cmd, self.held, self.missed = grip, grip, False, False
-        self.torques, self.min_cmd_without_limit, self.stale = [], 99.0, False
+        self.torques, self.min_cmd_without_limit, self.stale = [], 199.0, False
 
     def clock(self):
         return self.t
 
     def sleep(self, dt):
         self.t += dt
-        self.g += float(np.clip(self.cmd - self.g, -200 * dt, 200 * dt))
+        self.g += float(np.clip(self.cmd - self.g, -60 * dt, 60 * dt))
         q = self.q()
-        fixed, mid = self.ex.m.tips(q, math.radians(self.g))[1], gap_point(self.ex.m, q, math.radians(self.g))
-        if not self.held and self.g < 13 and np.linalg.norm(mid[:2] - self.cube) < 0.022 and fixed[2] < 0.03:
-            if self.slips and not self.missed:           # this closing misses; the next one starts at 20 deg
+        tip, mid = self.ex.m.tips(q, math.radians(self.g))[1], gap_point(self.ex.m, q, math.radians(self.g))
+        if not self.held and self.g < 70.5 and np.linalg.norm(mid[:2] - self.cube) < 0.022 and tip[2] < 0.03:
+            if self.slips and not self.missed:           # this closing misses; the next one starts at 90 deg
                 self.slips, self.missed = self.slips - 1, True
             self.held = not self.missed
-        self.missed = self.missed and self.g < 20
+        self.missed = self.missed and self.g < 90
         if self.held:
-            self.g = max(self.g, 12.4)
-            if self.g > 15:
+            self.g = max(self.g, 70.0)
+            if self.g > 74:
                 self.held = False
             else:
                 self.cube = mid[:2]
@@ -157,14 +157,14 @@ def test_whole_takeover(ex, start):
     assert r.ok, r
     assert r.attempts == 1 and len(began) == 1
     assert np.linalg.norm(arm.cube - TARGET) < 0.006
-    assert arm.min_cmd_without_limit > 12.0            # never squeezed without the torque limit
-    assert arm.torques[-1] == 1000.0
+    assert arm.min_cmd_without_limit > 69.0            # never squeezed without the torque limit
+    assert arm.torques[-1] == 250.0
 
 
 def test_takeover_with_the_cube_in_the_jaws_never_opens_them_before_the_target(ex):
     plan = over_cube(ex)
-    arm = FakeArm(ex, plan.descent[2].q, grip=12.4)
-    arm.held, arm.cmd = True, 8.5
+    arm = FakeArm(ex, plan.descent[2].q, grip=70.0)
+    arm.held, arm.cmd = True, 62.0
     r = takeover(ex, arm).run(pose(arm), TARGET, holding=True)
     assert r.ok and r.attempts == 0
     assert np.linalg.norm(arm.cube - TARGET) < 0.006

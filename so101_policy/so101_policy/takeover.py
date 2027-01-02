@@ -101,8 +101,8 @@ class Result:
 
 
 class Takeover:
-    def __init__(self, io, expert: Expert, scale=1.5, torque=300.0, max_picks=2, max_grip_deg=13.5, arrive_deg=2.5,
-                 release_deg=20.0, bias_points=(), clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, io, expert: Expert, scale=1.5, torque=180.0, max_picks=2, max_grip_deg=73.5, arrive_deg=2.5,
+                 release_deg=91.0, bias_points=(), clock=time.monotonic, sleep=time.sleep):
         self.io, self.ex = io, expert
         self.scale, self.torque, self.max_picks = scale, torque, max_picks
         self.max_grip_deg, self.arrive_deg, self.release_deg = max_grip_deg, arrive_deg, release_deg
@@ -192,17 +192,21 @@ class Takeover:
         for path in pp.paths:
             if path.name == "approach":
                 self.io.gripper(p.open_deg, 0.17 * S)
+            if path.name == "descend":       # the fingers open slower than the arm moves: never come down on the cube
+                self._wait(lambda: self.io.grip_deg() >= p.open_deg - 8.0, 2.5)
+                if self.io.grip_deg() < p.open_deg - 8.0:
+                    return "the gripper did not open"
             self._go(path, b if path.name == "descend" else None)
         self.io.gripper(p.hold_deg, 0.15 * S)
         self._wait(lambda: False, 0.1)
-        self._wait(self._jaws_settled(), 0.8)
+        self._wait(self._jaws_settled(), 1.5)
         self._mark("closed")
         g = self.io.grip_deg()
         gs = grip_state(g, p.hold_deg, self.max_grip_deg)
         if gs != "held":
             self._mark(gs)
             self.io.gripper(p.open_deg, 0.15 * S)
-            self._wait(lambda: self.io.grip_deg() >= self.release_deg, 0.6)
+            self._wait(lambda: self.io.grip_deg() >= self.release_deg, 1.5)
             self._go(self.ex.retreat(pp.plan))
             return f"{gs}: jaws at {g:.1f} deg"
         self.grip_at = g
@@ -227,7 +231,7 @@ class Takeover:
             if not self._still_held():
                 return "lost the cube on the way"
         self.io.gripper(p.open_deg, 0.15 * S)
-        self._wait(lambda: self.io.grip_deg() >= self.release_deg, 0.8)
+        self._wait(lambda: self.io.grip_deg() >= self.release_deg, 1.5)
         self._mark("released")
         self._go(self.ex.retreat(pp.plan))
         return ""
@@ -246,7 +250,7 @@ class Takeover:
             if holding and self.grip_at > self.max_grip_deg:
                 holding = False          # across an edge: it falls out in the carry; let go and take it again
                 self.io.gripper(self.ex.p.open_deg, 0.3)
-                self._wait(lambda: self.io.grip_deg() >= self.release_deg, 0.8)
+                self._wait(lambda: self.io.grip_deg() >= self.release_deg, 1.5)
             while True:
                 if not holding:
                     if self.res.attempts >= self.max_picks:
@@ -270,5 +274,5 @@ class Takeover:
             self.io.hold()
         self.res.why = why
         if self.io.grip_deg() >= self.release_deg:       # else a cube may still be in the jaws: the limit stays
-            self.io.torque(1000.0)
+            self.io.torque(250.0)        # the ceiling of the printed gripper
         return self.res

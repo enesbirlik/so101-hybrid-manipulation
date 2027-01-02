@@ -39,7 +39,7 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 ARM, GRIP = JOINTS[:5], JOINTS[5:]
 # rad, from so101_moveit_config joint_limits / so101_calibration ranges (conservative)
 LIMITS = {"shoulder_pan": (-1.9, 1.9), "shoulder_lift": (-1.74, 1.74), "elbow_flex": (-1.69, 1.69),
-          "wrist_flex": (-1.65, 1.65), "wrist_roll": (-1.57, 1.57), "gripper": (0.0, 0.6)}
+          "wrist_flex": (-1.65, 1.65), "wrist_roll": (-1.57, 1.57), "gripper": (0.0, 2.08)}
 CAMERAS = {"wrist": "/wrist_camera/image_raw", "top": "/top_camera/image_raw"}
 SMOLVLA_RENAME = ('{"observation.images.top": "observation.images.camera1", '
                   '"observation.images.wrist": "observation.images.camera2"}')
@@ -55,7 +55,7 @@ def add_policy_args(ap):
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--units", choices=["deg", "rad"], default="deg", help="joint units of the training dataset")
     ap.add_argument("--grip-min-deg", type=float, default=None,
-                    help="never command the gripper below this (real arm: object width floor, 30 mm cube ~11.5)")
+                    help="never command the gripper below this (real arm: object width floor, 30 mm cube ~67)")
     ap.add_argument("--max-age-s", type=float, default=0.5,
                     help="stop (hold) when joint states or an image are older than this")
 

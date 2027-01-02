@@ -20,7 +20,7 @@ gripper from its command against its measured angle, and the cube position (opti
 
 held / empty follow fast_pick.grip_state: empty jaws stop ~1 deg above the command, a 30 mm cube holds them well
 above it. That needs a command below the cube's stall angle; with a floor on the gripper command near that angle
-(run_policy --grip-min-deg 11.5) pass `held` from another source (the closing curve, feel.py) instead.
+(run_policy --grip-min-deg 67) pass `held` from another source (the closing curve, feel.py) instead.
 """
 
 from __future__ import annotations
@@ -34,11 +34,11 @@ import numpy as np
 
 @dataclass
 class WatchParams:
-    # gripper (30 mm cube: 11.6-12.9 deg square on the real arm, 2026-12-11)
-    closed_cmd_deg: float = 13.0     # a command below this = the jaws are being closed
+    # parallel gripper: a 30 mm cube stops the fingers at ~70 deg by design, not measured yet
+    closed_cmd_deg: float = 71.0     # a command below this = the jaws are being closed
     held_margin_deg: float = 2.0     # measured - command above this = something between the jaws
-    max_grip_deg: float = 13.5       # wider than this while squeezing = caught across an edge
-    open_deg: float = 16.0           # measured above this = let go
+    max_grip_deg: float = 73.5       # wider than this while squeezing = caught across an edge
+    open_deg: float = 80.0           # measured above this = let go
     grip_window_s: float = 0.30      # the jaws moved less than grip_still_deg for this long = stopped
     grip_still_deg: float = 0.5
     lost_deg: float = 1.0            # held, then this much below the angle it was held at = the cube is gone
@@ -137,7 +137,7 @@ class PolicyWatch:
             if t - self.t0 > p.approach_s:
                 return self._fire("no_progress", t, False, h_m=h)
             if cube_xy is not None:
-                d = float(np.linalg.norm(point - np.array([cube_xy[0], cube_xy[1], 0.011])))
+                d = float(np.linalg.norm(point - np.array([cube_xy[0], cube_xy[1], 0.006])))
                 if self.best is None or d < self.best[0] - p.progress_m:
                     self.best = (d, t)
                 elif t - self.best[1] > p.progress_s:

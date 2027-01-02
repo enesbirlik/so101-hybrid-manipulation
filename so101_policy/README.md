@@ -2,6 +2,9 @@
 
 Phase 6: demonstration data for a learned (ACT) policy.
 
+
+> **Gripper change (2027-01-01).** The demos, checkpoints and success rates below are from the old jaws. Their gripper angles mean something else on the parallel gripper (an "open" 29° is a 10.7 mm gap there): do not run an old checkpoint on it. The takeover planner and the watch use the new hand's angles; they have passed their unit tests only.
+
 ## Automatic demonstrations
 
 There is no leader arm. Demonstrations come from the classical fast pick-and-place chain
