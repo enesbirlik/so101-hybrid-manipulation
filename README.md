@@ -26,6 +26,7 @@ Hypotheses, metrics, and the planned experiment protocol: [docs/research/experim
 | Component | Details | Qty |
 |---|---|---|
 | Arm | SO-101 (TheRobotStudio), 3D-printed parts | 1 |
+| Gripper | Own 3D-printed parallel gripper (rack and pinion, 64 mm opening); the stock jaws until 2026-12-31 | 1 |
 | Servos | Feetech ST3215, 12 V serial bus servo: 5 DOF + gripper | 6 |
 | Servo driver | Waveshare ESP32-based bus servo driver board (USB serial). The first, non-ESP32 Waveshare board burned out | 1 |
 | Power supply | 12 V 10 A constant-voltage PSU | 1 |
@@ -130,6 +131,7 @@ ros2 launch so101_description display.launch.py
 - [Day 11 — The shake is friction, so the planner works around it](docs/devlog/2026-12-10-day-11.md) (2026-12-10)
 - [Day 12 — A 4-second pick, a knock-over tool, and a dashboard that runs them](docs/devlog/2026-12-11-day-12.md) (2026-12-11)
 - [Day 13 — A second look, a release that dragged the cube, and the first benchmark](docs/devlog/2026-12-12-day-13.md) (2026-12-12)
+- [Day 14 — A gripper of my own, and a servo that remembered an old speed limit](docs/devlog/2027-01-02-day-14.md) (2027-01-01, 2027-01-02)
 
 New entries follow [`docs/devlog/template.md`](docs/devlog/template.md). Videos are linked from the entries, not stored in the repo.
 
