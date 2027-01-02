@@ -39,15 +39,20 @@ def hand_eye():
 
 
 def test_fk_matches_planner(urdf, hand_eye):
-    """The MuJoCo arm puts both jaw tips where the planner's kinematics does."""
+    """The MuJoCo arm puts the tool point and the fingers where the planner's kinematics does."""
     from so101_manipulation.kinematics import ArmModel
     am = ArmModel()
     model, _ = scene.build(urdf, [], hand_eye)
     sim = scene.Sim(model)
     q = np.radians([10.0, -40.0, 30.0, 60.0, -20.0])
-    sim.set_joints(dict(zip(scene.ARM, q)) | {"gripper": math.radians(20)})
-    _, fixed, _ = am.tips(q, math.radians(20))
-    assert np.linalg.norm(sim.d.body("gripper_frame_link").xpos - fixed) < 1e-4
+    at = {}
+    for grip in (0.0, math.radians(100)):
+        sim.set_joints(dict(zip(scene.ARM, q)) | {"gripper": grip})
+        T, right, left = am.tips(q, grip)
+        assert np.linalg.norm(sim.d.body("gripper_frame_link").xpos - (right + left) / 2) < 1e-4
+        at[grip] = [sim.d.body(f"pg_finger_{s}_link").xpos.copy() for s in ("right", "left")], right, left
+    (b0, r0, l0), (b1, r1, l1) = at.values()
+    assert np.linalg.norm((b1[0] - b0[0]) - (r1 - r0)) < 1e-4 and np.linalg.norm((b1[1] - b0[1]) - (l1 - l0)) < 1e-4
 
 
 def test_cube_rests_on_table(urdf, hand_eye):
@@ -59,26 +64,54 @@ def test_cube_rests_on_table(urdf, hand_eye):
     assert abs(p[2] - 0.015) < 5e-4 and abs(p[0] - 0.22) < 1e-3 and tilt < 0.01
 
 
-@pytest.mark.skipif(not scene.collision_parts("moving_jaw_so101_v1"), reason="run scripts/make_collision.py first")
+@pytest.mark.skipif(not scene.collision_parts("pg_finger_scoop_left"), reason="run scripts/make_collision.py first")
 def test_planned_grasp_lifts_the_cube(urdf, hand_eye):
     from so101_manipulation.grasp import GraspPlanner
     from so101_manipulation.kinematics import ArmModel
-    plan = GraspPlanner(ArmModel()).plan_cube((0.22, -0.05), 0.0, math.radians(30))
+    plan = GraspPlanner(ArmModel()).plan_cube((0.22, -0.05), 0.0, math.radians(119))
     plan = plan[0] if isinstance(plan, tuple) else plan
     model, info = scene.build(urdf, [scene.Cube(0, 0.22, -0.05)], hand_eye)
-    assert len(info["split_collision"]) == 2
+    assert len(info["split_collision"]) == 3
     sim = scene.Sim(model)
-    sim.set_joints(dict(zip(scene.ARM, plan.descent[-1].q)) | {"gripper": math.radians(30)})
+    sim.set_joints(dict(zip(scene.ARM, plan.descent[-1].q)) | {"gripper": math.radians(119)})
     sim.step(0.3)
-    assert not sim.contacts_with("moving_jaw_so101_v1_link"), "open jaws already touch the cube"
-    sim.command({"gripper": math.radians(5.0)})
-    sim.step(0.8)
-    assert "cube_0" in sim.contacts_with("moving_jaw_so101_v1_link")
+    for f in scene.FINGERS:
+        assert not sim.contacts_with(f), "open jaws already touch the cube"
+    sim.command({"gripper": math.radians(66.9)})            # the pick's floor for a 30 mm cube
+    sim.step(1.5)
+    for f in scene.FINGERS:
+        assert "cube_0" in sim.contacts_with(f)
+    stall = math.degrees(sim.d.joint("gripper").qpos[0])
+    assert abs(stall - 70.0) < 1.0, f"fingers stall at {stall:.1f} deg on a 30 mm cube"       # gap -3 + 0.4712 x deg
+    assert np.linalg.norm(sim.cube_pose("cube_0")[0][:2] - (0.22, -0.05)) < 0.004, "the cube was pushed aside"
     for p in list(reversed(plan.descent)) + [plan.hover]:
         sim.command(dict(zip(scene.ARM, p.q)))
         sim.step(0.2)
     sim.step(0.5)
     assert sim.cube_pose("cube_0")[0][2] > 0.04, "cube not lifted"
+
+
+def test_held_cube_does_not_slide_in_a_fast_carry(urdf, hand_eye):
+    """Targets that arrive every 70 ms (camera images in between) used to jump: the cube slid 12 mm in the fingers."""
+    from so101_manipulation.grasp import GraspPlanner
+    from so101_manipulation.kinematics import ArmModel
+    plan, why = GraspPlanner(ArmModel()).plan_cube(np.array([0.22, -0.05]), 0.0, math.radians(119), grasp_h=0.006)
+    assert plan is not None, why
+    sim = scene.Sim(scene.build(urdf, [scene.Cube(0, 0.22, -0.05)], hand_eye)[0])
+    sim.set_joints(dict(zip(scene.ARM, plan.descent[-1].q)) | {"gripper": math.radians(119)})
+    sim.follow({"gripper": math.radians(66.9)}, 1.0)
+    sim.step(0.3)
+
+    def held():
+        b = sim.d.body("gripper_frame_link")
+        return b.xmat.reshape(3, 3).T @ (sim.cube_pose("cube_0")[0] - b.xpos)
+    before = held()
+    q = np.array(plan.hover.q)
+    sim.follow(dict(zip(scene.ARM, q)), 0.3)
+    for u in np.linspace(0, 1, 11)[1:]:                     # 43 deg of pan in 0.7 s
+        sim.follow(dict(zip(scene.ARM, q + np.array([-0.75 * (3 * u * u - 2 * u ** 3), 0, 0, 0, 0]))), 0.07)
+    sim.step(0.3)
+    assert np.linalg.norm(held() - before) < 0.002
 
 
 def test_detector_finds_rendered_cubes(urdf, hand_eye):

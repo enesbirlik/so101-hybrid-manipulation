@@ -110,9 +110,9 @@ class World(Node):
         self.frame_id = dp("frame_id", "wrist_camera_optical_frame").value
         self.jpeg_quality = int(dp("jpeg_quality", 80).value)
         self.block_tol = math.radians(float(dp("block_tol_deg", 0.5).value))
-        # squeezing a 30 mm cube at the hold command, the MuJoCo jaws stall at 8.75 deg, the real ones at
-        # 11.6-12.9 (fast_pick.grip_state, 2026-12-11): ROS angle = MuJoCo angle + this
-        self.grip_offset = math.radians(float(dp("gripper_offset_deg", 3.5).value))
+        # ROS angle = MuJoCo angle + this. 3.5 with the old jaws; 0 for the parallel gripper until its stall
+        # angle on a real cube is measured
+        self.grip_offset = math.radians(float(dp("gripper_offset_deg", 0.0).value))
         cfg = os.path.join(get_package_share_directory("so101_perception"), "config")
         self.hand_eye = yaml.safe_load(open(dp("hand_eye_file", os.path.join(cfg, "wrist_camera_hand_eye.yaml")).value))
         self.calib = dp("calibration_file", os.path.join(cfg, "wrist_camera_fisheye.yaml")).value
@@ -199,21 +199,21 @@ class World(Node):
 
     def tick(self):
         now = time.monotonic()
-        dt, self.last = min(now - self.last, 0.05), now     # real time; a stall does not explode the step
+        dt, self.last = min(now - self.last, 0.15), now     # real time; a stall does not explode the step
         if self.start_q is None:
             return
         target = dict(self.target)
         if self.grip_ref is not None:
             target["gripper"] = self.grip_ref
         target["gripper"] -= self.grip_offset
-        self.sim.command(target)
-        self.sim.step(dt)
+        self.sim.follow(target, dt)
         self.publish_blocked(target)
 
     def publish_blocked(self, target):
         """The jaws on a cube, closing harder than they move: the gripper is stalled at its present angle."""
         q = self.sim.joints()["gripper"]
-        touching = any(n.startswith("cube_") for n in self.sim.contacts_with("moving_jaw_so101_v1_link"))
+        # both fingers: one alone still pushes the cube toward the middle
+        touching = all(any(n.startswith("cube_") for n in self.sim.contacts_with(f)) for f in scene.FINGERS)
         if touching and target["gripper"] < q - self.block_tol:
             msg = JointState(name=["gripper"], position=[q + self.grip_offset], effort=[1.0])   # +1: cannot close further
             msg.header.stamp = self.get_clock().now().to_msg()

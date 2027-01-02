@@ -32,6 +32,9 @@ import numpy as np
 
 ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
 JOINTS = ARM + ["gripper"]
+FINGERS = ("pg_finger_left_link", "pg_finger_right_link")
+FINGER_JOINTS = ("pg_finger_left_joint", "pg_finger_right_joint")   # slide with the gripper joint (URDF mimic)
+FINGER_M_PER_RAD = 0.0135
 CACHE = Path(os.environ.get("SO101_SIM_CACHE", Path.home() / "so101_data" / "sim"))
 
 # printed colour of paper cube k (cube_detector_node.CUBE_COLOURS)
@@ -49,11 +52,14 @@ TARGET_HIDDEN_Z = -0.5
 # (2026-12-15, median of the orange pixels 0.42/0.22/0.12) at a brightness that renders alike
 URDF_PRINTED_RGB = (1.0, 0.82, 0.12)
 ARM_RGB = (0.92, 0.49, 0.25)
-# Jaw/cube friction. It sets where the squeezed cube settles and with it the stall angle: 1.0 -> 12.3 deg,
+# Jaw/cube friction (numbers: the old jaws, until 2026-12-31). It sets where the squeezed cube settles and with it the stall angle: 1.0 -> 12.3 deg,
 # 0.7 -> 13.3, 0.5 -> 13.8, against 11.6-12.9 measured on the arm (and gripper_offset_deg is fitted at 1.0).
 # 0.5 also moved sim placements +7 mm (bench 9 mm median vs 2.9 at 1.0, arm 4.4-5.4). At 1.0 the opening
 # jaw sometimes drags a released cube ~3 cm (3 of 32 demos); the recorder's error check drops those.
 JAW_FRICTION = 1.0
+# Contact that hardly gives: with MuJoCo's default the fingers kept following the command into the cube (67.4 deg at a
+# 66.9 deg command); with this they stall at 69.8, where the design's gap model has a 30 mm cube (70).
+STIFF_CONTACT = [0.99, 0.999, 0.0005, 0.5, 2.0]
 COLLISION_GROUP = 3      # robot collision meshes: not rendered (the URDF visual meshes are)
 MARKER_DICT = cv2.aruco.DICT_4X4_50
 # wooden cubes (so101_perception config/cubes_wood_tags.yaml, tools/make_cube_stickers.py): one sticker id per
@@ -210,6 +216,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         if g.contype:
             g.contype, g.conaffinity = 2, 1          # robot + table: hit cubes, not themselves
             g.friction = [JAW_FRICTION, 0.005, 0.0001]
+            g.solimp = STIFF_CONTACT
             if g.type == mujoco.mjtGeom.mjGEOM_MESH:
                 g.group = COLLISION_GROUP            # the visual mesh draws it
         if g.parent.name in CAMERA_BODIES:
@@ -227,6 +234,14 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         a.biasprm[1], a.biasprm[2] = -kp, -2.0 * math.sqrt(kp * act.armature)   # critically damped
         a.forcelimited = True
         a.forcerange = [-f, f]
+
+    # the racks on the pinion: MuJoCo reads the URDF's mimic (13.5 mm of finger per rad of the gripper joint) as a
+    # soft constraint: on a cube the fingers stopped while the pinion turned on by ~1 mm. Teeth do not give.
+    racks = [e for e in spec.equalities if e.name1 in FINGER_JOINTS]
+    assert len(racks) == len(FINGER_JOINTS), "the URDF's finger mimic joints did not reach MuJoCo"
+    for e in racks:
+        e.solref = [0.004, 1.0]
+        e.solimp = [0.99, 0.999, 0.0001, 0.5, 2.0]
 
     # light, and a floor below the table so no view ends in black
     spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, -0.75],
@@ -255,6 +270,7 @@ def build(urdf: str, cubes: list[Cube], hand_eye: dict, table_z: float = 0.0, ac
         g.contype, g.conaffinity, g.condim = 1, 3, 4
         g.friction = [JAW_FRICTION, 0.005, 0.0001]
         g.solref = [0.004, 1.0]      # stiff (2 timesteps): the default lets the squeezing jaws sink ~2 mm in
+        g.solimp = STIFF_CONTACT
 
     # place target: a flat green disc the cameras see and nothing touches (a paper disc on the real table);
     # a mocap body, moved by Sim.set_target, parked under the table while unused
@@ -309,6 +325,8 @@ class Sim:
                 self.d.qpos[self.qadr[n]] = v
                 if targets_too:
                     self.d.ctrl[self.act[n]] = v
+        for n in FINGER_JOINTS:
+            self.d.qpos[self.m.joint(n).qposadr[0]] = FINGER_M_PER_RAD * self.d.qpos[self.qadr["gripper"]]
         mujoco.mj_forward(self.m, self.d)
 
     def command(self, q: dict):
@@ -321,6 +339,16 @@ class Sim:
 
     def step(self, seconds: float):
         for _ in range(max(1, int(round(seconds / self.m.opt.timestep)))):
+            mujoco.mj_step(self.m, self.d)
+
+    def follow(self, q: dict, seconds: float):
+        """Step while the targets move evenly from where they are to `q`. A target that jumps (the world node waits
+        ~60 ms for each camera image) kicks the arm so hard that a held cube slides in the fingers."""
+        n = max(1, int(round(seconds / self.m.opt.timestep)))
+        ids = [self.act[k] for k in q if k in self.act]
+        a, b = self.d.ctrl[ids].copy(), np.array([q[k] for k in q if k in self.act])
+        for i in range(1, n + 1):
+            self.d.ctrl[ids] = a + (b - a) * i / n
             mujoco.mj_step(self.m, self.d)
 
     def set_target(self, xy=None, table_z: float = 0.0):

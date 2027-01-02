@@ -12,7 +12,7 @@ ROS_DOMAIN_ID=42 (so101_sim/README.md "Run with the stack"). Runs in the LeRobot
 
 The policy is loaded once. Per trial: arm to the LOOK pose with the gripper open (the first frame of every
 sim_v3 demo), cube_0 set to the trial pose (world `cubes` parameter + ~/reset), optionally ~/randomize,
-then the policy runs for --seconds. Cube (/sim/cubes ground truth) and the fixed jaw tip (TF
+then the policy runs for --seconds. Cube (/sim/cubes ground truth) and the tool point (TF
 base_link -> gripper_frame_link) are sampled every tick, and the trial is classified:
 
   success      lifted > 30 mm, then left on the table upright, > 20 mm from its start, inside the place band

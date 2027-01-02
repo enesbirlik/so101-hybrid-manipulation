@@ -10,7 +10,7 @@ Real2sim: what the simulation takes from the real arm.
 | Kinematics | the URDF with the fitted joint origins (`so101_kinematics.yaml`); MuJoCo's jaw tips match the planner's FK to < 0.1 mm |
 | Servo motion | `SO101SimServo` (`sim_servo:=true`): stick-slip, gravity sag and read delay fitted per joint on recorded sweeps (`so101_hardware/scripts/fit_servo_model.py`) |
 | Camera | the hand-eye pose and the fisheye calibration; the real detector runs on the rendered frames (< 0.1 mm, 0.3° on a static scene) |
-| Gripper | force-limited jaws that stall on the cube; `gripper_offset_deg` (3.5) maps the MuJoCo stall angle on a 30 mm cube onto the measured 11.6–12.9° |
+| Gripper | force-limited jaws that stall on the cube; `gripper_offset_deg` maps the MuJoCo stall angle on a cube onto the measured one (0 until the parallel gripper is measured) |
 
 It is not a separate package: it needs MuJoCo ≥ 4.1 in a venv, and uses ROS from the sourced workspace.
 
